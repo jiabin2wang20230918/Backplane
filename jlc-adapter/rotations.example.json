@@ -1,0 +1,7 @@
+{
+  "about": "示例，不是经过验证的修正值。请按嘉立创贴片预览里看到的偏差填写，再用 --rotations 指定你自己的文件。",
+  "rules": [
+    {"lcsc": "C99999999", "rotate": 90, "note": "按 LCSC 编号，优先于封装规则"},
+    {"footprint": "^MY_FOOTPRINT", "rotate": 180, "side": "top", "note": "按封装名正则（不含库名），先匹配到的生效；side 可写 any、top、bottom"}
+  ]
+}

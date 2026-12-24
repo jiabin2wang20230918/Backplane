@@ -1,0 +1,82 @@
+{
+  "about": "参考价规则表。所有数字都是人工设定的近似值，不是嘉立创或 JLCPCB 的官方价格，只用来在下单前给出量级；以下单页面最终核价为准。可复制一份修改后用 --pricing 指定。",
+  "formula": "每块板：base[层数] + max(0, 总面积 - included_m2) × per_m2[层数] + 各项加价(flat + per_m2 × 总面积)。总面积 = 宽 × 高 × 数量，数量不足 min_qty 按 min_qty 算；层数取不小于它的最小一档。贴装：setup + stencil × 面数 + per_line × 料号数 + per_placement × 每板贴片数 × 贴装块数。",
+  "sites": {
+    "cn": {
+      "min_qty": 5,
+      "included_m2": 0.05,
+      "lead_days": {
+        "pcb": {"2": 3, "6": 5, "16": 9},
+        "flex": {"4": 7},
+        "hdi": {"16": 12},
+        "aluminum": {"1": 4},
+        "copper_core": {"1": 6},
+        "rogers": {"2": 7},
+        "ptfe": {"2": 7},
+        "assembly": 3
+      },
+      "boards": {
+        "pcb": {
+          "base": {"1": 20, "2": 20, "4": 60, "6": 180, "8": 350, "10": 600, "12": 900, "14": 1300, "16": 1800},
+          "per_m2": {"1": 380, "2": 380, "4": 850, "6": 1700, "8": 2600, "10": 3600, "12": 4800, "14": 6200, "16": 7800}
+        },
+        "flex": {"base": {"1": 100, "2": 120, "4": 400}, "per_m2": {"1": 1800, "2": 2200, "4": 5000}},
+        "hdi": {"base": {"4": 600, "8": 1000, "16": 2600}, "per_m2": {"4": 2800, "8": 4500, "16": 9500}},
+        "aluminum": {"base": {"1": 50}, "per_m2": {"1": 600}},
+        "copper_core": {"base": {"1": 200}, "per_m2": {"1": 2600}},
+        "rogers": {"base": {"2": 300}, "per_m2": {"2": 3500}},
+        "ptfe": {"base": {"2": 300}, "per_m2": {"2": 3500}}
+      },
+      "adders": {
+        "finish": {
+          "hasl_lead_free": {"flat": 10, "per_m2": 20},
+          "enig": {"flat": 80, "per_m2": 350},
+          "osp": {"flat": 20, "per_m2": 50}
+        },
+        "copper_oz": {"2": {"flat": 80, "per_m2": 300}},
+        "castellated": {"flat": 100, "per_m2": 100},
+        "gold_fingers": {"flat": 100, "per_m2": 200},
+        "small_drill": {"below_mm": 0.2, "flat": 100, "per_m2": 200}
+      },
+      "assembly": {"setup": 50, "stencil": 0, "per_line": 10, "per_placement": 0.05}
+    },
+    "intl": {
+      "min_qty": 5,
+      "included_m2": 0.05,
+      "lead_days": {
+        "pcb": {"2": 3, "6": 5, "16": 9},
+        "flex": {"4": 7},
+        "hdi": {"16": 12},
+        "aluminum": {"1": 4},
+        "copper_core": {"1": 6},
+        "rogers": {"2": 7},
+        "ptfe": {"2": 7},
+        "assembly": 3
+      },
+      "boards": {
+        "pcb": {
+          "base": {"1": 2, "2": 2, "4": 8, "6": 30, "8": 60, "10": 100, "12": 150, "14": 210, "16": 290},
+          "per_m2": {"1": 60, "2": 60, "4": 135, "6": 270, "8": 410, "10": 570, "12": 760, "14": 980, "16": 1240}
+        },
+        "flex": {"base": {"1": 16, "2": 20, "4": 65}, "per_m2": {"1": 290, "2": 350, "4": 800}},
+        "hdi": {"base": {"4": 95, "8": 160, "16": 410}, "per_m2": {"4": 450, "8": 720, "16": 1500}},
+        "aluminum": {"base": {"1": 8}, "per_m2": {"1": 95}},
+        "copper_core": {"base": {"1": 32}, "per_m2": {"1": 410}},
+        "rogers": {"base": {"2": 48}, "per_m2": {"2": 560}},
+        "ptfe": {"base": {"2": 48}, "per_m2": {"2": 560}}
+      },
+      "adders": {
+        "finish": {
+          "hasl_lead_free": {"flat": 1.5, "per_m2": 3},
+          "enig": {"flat": 15, "per_m2": 55},
+          "osp": {"flat": 4, "per_m2": 8}
+        },
+        "copper_oz": {"2": {"flat": 14, "per_m2": 48}},
+        "castellated": {"flat": 18, "per_m2": 16},
+        "gold_fingers": {"flat": 18, "per_m2": 32},
+        "small_drill": {"below_mm": 0.2, "flat": 18, "per_m2": 32}
+      },
+      "assembly": {"setup": 8, "stencil": 1.5, "per_line": 3, "per_placement": 0.01}
+    }
+  }
+}
