@@ -5,6 +5,7 @@ import html
 from typing import Any, Dict, List, Sequence, Tuple
 from urllib.parse import quote
 
+from . import preflight
 from .bom import DNP, MATCHED, MISSING, SUSPECT
 from .config import SITES, Site
 
@@ -129,12 +130,32 @@ def _part(p: Dict[str, Any], base: str, t: str) -> str:
         out.append('<div class="row">' + "".join(f'<a class="btn" href="{e(base)}/files/{e(quote(name))}{e(t)}">下载 {e(label)}</a>' for name, label in p["downloads"]) + "</div>")
     if p["bom"]:
         out.append(_bom(p["bom"]))
+        if p.get("check"):  # 旧版本留下的报价没有核对结果
+            out.append(_check(p["check"]))
         if p["corrections"]:
             out.append(f"<details><summary>按修正表改了 {len(p['corrections'])} 个器件的角度</summary><ul>" + "".join(f"<li>{e(c)}</li>" for c in p["corrections"]) + "</ul></details>")
     if p["layers"]:
         out.append(f"<details><summary>Gerber 包里的 {len(p['layers'])} 个文件</summary>" + _table(["原文件", "层", "包内文件名"], [[f'<span class="mono">{e(a)}</span>', e(b), f'<span class="mono">{e(c)}</span>'] for a, b, c in p["layers"]]) + "</details>")
     if p["excluded"]:
         out.append(f"<details><summary>没有放进包的 {len(p['excluded'])} 个文件</summary>" + _table(["文件", "原因"], [[f'<span class="mono">{e(a)}</span>', e(b)] for a, b in p["excluded"]]) + "</details>")
+    return "".join(out)
+
+
+def _check(c: Dict[str, Any]) -> str:
+    """check_bom_cpl.py 对生成的两个文件的核对结果（preflight.py）。"""
+    def more(items: List[str], total: int) -> List[str]:
+        return items + ([f"另有 {total - len(items)} 条没有列出"] if total > len(items) else [])
+
+    out = ["<h3>BOM / CPL 离线核对</h3>"]
+    if c["status"] == preflight.FAILED:
+        out.append(_box("bad", "没能核对，请人工检查这两个文件", [c["reason"]]))
+    else:
+        tone = "bad" if c["error_count"] else "ok"
+        out.append(f'<p><span class="{tone}">{e(c["error_count"])} 个错误</span> · <span class="{"warn" if c["warning_count"] else "dim"}">{e(c["warning_count"])} 个警告</span>'
+                   + (f'<span class="dim">。{e(c["summary"])}</span>' if c["summary"] else "") + "</p>")
+        out.append(_box("bad", "错误：上传前先排查", more(c["errors"], c["error_count"])))
+        out.append(_box("warn", "警告：需要人工处理", more(c["warnings"], c["warning_count"])))
+    out.append('<p class="dim">核对的是上面可下载的 BOM 和 CPL，只看格式和位号是否对应；不联网，不检查库存、封装、坐标位置和旋转角度，也发现不了两张表共同漏掉的器件。</p>')
     return "".join(out)
 
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import bom as smt
-from . import catalog, gerber, pricing
+from . import catalog, gerber, preflight, pricing
 from .config import ConfigError, Settings, Site, SITES
 from .eda import PartFiles
 
@@ -182,9 +182,16 @@ class PackageAndJumpProvider(OrderProvider):
         problems += b.problems + pos.problems
         if b.problems or pos.problems:
             return
-        outputs[f"{stem}-bom.csv"] = smt.jlc_bom(b)
-        outputs[f"{stem}-cpl.csv"] = smt.jlc_cpl(pos, b, self.rotations)
-        v["downloads"] += [(f"{stem}-bom.csv", "BOM（SMT 下单用）"), (f"{stem}-cpl.csv", "CPL 坐标（SMT 下单用）")]
+        bom_name, cpl_name = f"{stem}-bom.csv", f"{stem}-cpl.csv"
+        outputs[bom_name] = smt.jlc_bom(b)
+        outputs[cpl_name] = smt.jlc_cpl(pos, b, self.rotations)
+        v["downloads"] += [(bom_name, "BOM（SMT 下单用）"), (cpl_name, "CPL 坐标（SMT 下单用）")]
+        v["check"] = preflight.check(bom_name, outputs[bom_name], cpl_name, outputs[cpl_name])
+        # 只提醒，不进 problems：那会让 hub 收起 Buy now，而核对结果要由人判断
+        if v["check"]["status"] == preflight.ERRORS:
+            warnings.append(f"BOM / CPL 离线核对发现 {v['check']['error_count']} 个错误，详情见核对页")
+        elif v["check"]["status"] == preflight.FAILED:
+            warnings.append("BOM / CPL 离线核对没有完成，详情见核对页")
         v["bom"] = [{"refs": r.refs, "value": r.value, "footprint": r.footprint, "mpn": r.mpn, "lcsc": r.lcsc, "status": r.status, "reasons": r.reasons} for r in b.rows]
         v["corrections"] = pos.corrections
         warnings += smt.cross_check(b, pos)
