@@ -49,6 +49,15 @@ class RustSource(unittest.TestCase):
         for st in ("placed", "shipped", "delivered"):
             self.assertIn(f'"{st}" =>', self.view)
 
+    def test_the_hub_moves_its_card_from_quoted_to_ready(self):
+        """没有实时价时答 quoted，写回后答 ready：靠的是 hub 的这几处写法。"""
+        self.assertIn('h["pricing"] == json!(false)', self.fab)
+        self.assertIn('r["from"].is_number()', self.fab)
+        self.assertIn('sv(q, "status") == "ready"', self.view.split("pub fn payable", 1)[1].split("\n", 1)[0])
+        self.assertIn('unavail && matches!(st, "ready" | "quoted")', self.view)
+        self.assertIn('watch(ag.clone(), r, "quoted".into())', self.order)
+        self.assertRegex(self.order, r"if st != last \{ card_set\(")
+
 
 class ConfigTest(unittest.TestCase):
     def test_flags_beat_environment_beat_defaults(self):
@@ -123,7 +132,7 @@ class RealProcessRealCurl(unittest.TestCase):
             if v["status"] not in ("received", "analysing") or time.time() > end:
                 break
             time.sleep(0.05)
-        self.assertEqual((code, v["status"], v["quote"]["problems"]), ("200", "ready", []))
+        self.assertEqual((code, v["status"], v["quote"]["problems"], v["quote"]["total"]), ("200", "quoted", [], None))
         (self.dir / "n.json").write_text(json.dumps({"notes": "请保留"}), encoding="utf-8")
         code, r = self.curl(f"{self.server}/v1/quotes/{up['id']}/notes", auth + ["Content-Type: application/json"], f"data-binary = {q('@' + str(self.dir / 'n.json'))}\n")
         self.assertEqual((code, r), ("200", {"ok": True}))

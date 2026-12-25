@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import html
-from typing import Any, Dict, List, Sequence, Tuple
+import re
+import shlex
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
+from . import live
+from . import plan as planning
 from . import preflight
 from .bom import DNP, MATCHED, MISSING, SUSPECT
 from .config import SITES, Site
@@ -19,7 +23,7 @@ CSS = """
 main{max-width:1000px;margin:0 auto;padding:28px 20px 60px}h1{font-size:22px;margin:0}h2{font-size:17px;margin:34px 0 10px}h3{font-size:15px;margin:22px 0 8px}
 p{margin:8px 0}.dim{color:var(--dim)}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}
 .box{border:1px solid var(--line);border-left-width:4px;padding:10px 14px;margin:12px 0;background:var(--panel)}.box.bad{border-left-color:var(--bad)}.box.warn{border-left-color:var(--warn)}.box.ok{border-left-color:var(--ok)}
-.box li{color:var(--fg)}ul{margin:6px 0;padding-left:20px}
+.box li{color:var(--fg);overflow-wrap:anywhere}ul{margin:6px 0;padding-left:20px}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 th{color:var(--dim);font-weight:500;white-space:nowrap}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}tr.sum td{font-weight:600}
 code,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}.tag{white-space:nowrap;font-weight:600}
@@ -55,13 +59,14 @@ def message(title: str, text: str, nonce: str) -> str:
     return document(title, f"<h1>{e(title)}</h1><p>{e(text)}</p>", nonce)
 
 
-def render(rec: Dict[str, Any], token: str, nonce: str) -> str:
+def render(rec: Dict[str, Any], token: str, nonce: str, plan: Optional[Dict[str, Any]] = None, plan_error: str = "", command: str = "") -> str:
+    """`plan` 是填单计划（plan.py），做不出来时 `plan_error` 写明原因；`command` 是真正上传要在终端里运行的命令。"""
     site, status = SITES[rec["site"]], rec["status"]
     if status in ("received", "analysing"):
-        return document("正在整理文件", "<h1>正在整理文件</h1><p>正在转换成嘉立创格式并估价，页面会自动刷新。</p>", nonce, refresh=True)
+        return document("正在整理文件", "<h1>正在整理文件</h1><p>正在转换成嘉立创格式，页面会自动刷新。</p>", nonce, refresh=True)
     if status == "failed":
         return message("报价没有做成", rec["error"], nonce)
-    q, v, base = rec["quote"], rec["view"], f"/q/{quote(rec['id'])}"
+    q, v, base = rec["shown"], rec["view"], f"/q/{quote(rec['id'])}"
     t = f"?t={quote(token)}"
     order = (rec["order"] or {}).get("status", "")
     order = "" if order == "cancelled" else order
@@ -73,7 +78,7 @@ def render(rec: Dict[str, Any], token: str, nonce: str) -> str:
     ship = " ".join(x for x in (v["ship_to"], f"({v['ship_region']})" if v["ship_region"] else "") if x) or "未填写"
     out = [f"<h1>{e(v['title'] or '下单核对')}</h1>",
            f'<p>目标站点：<strong>{e(site.name)}</strong>（{e(site.host)}，{e(site.currency)}） · 收货地：{e(ship)} · 报价编号 <code>{e(rec["id"])}</code></p>',
-           f'<p class="dim">{e(v["disclaimer"])}。这个页面只在你的电脑上运行：不收款，也不会替你提交订单。</p>']
+           '<p class="dim">金额只来自嘉立创页面，本机不估价。这个页面只在你的电脑上运行：不收款，也不会替你提交订单。</p>']
     if status == "expired":
         out.append(_box("bad", "报价已过期", ["请在 Backplane 里重新报价；文件仍可下载。"]))
     if order:
@@ -82,23 +87,69 @@ def render(rec: Dict[str, Any], token: str, nonce: str) -> str:
     out.append(_box("bad", "需要先解决", q["problems"]))
     out.append(_box("warn", "请留意", q["warnings"]))
 
-    out.append("<h2>费用估算</h2>")
-    out.append(_table(["项目", f"参考金额（{site.currency}）"], [[e(label), e(site.money(a))] for label, a in v["lines"]] + [["<strong>合计（参考）</strong>", f"<strong>{e(site.money(q['total']))}</strong>"]], num=1))
-    if q["lead_days"]:
-        out.append(f'<p class="dim">参考交期约 {e(q["lead_days"])} 天，不含运输。</p>')
+    out.append(_price(q, site, status))
     for p in v["parts"]:
         out.append(_part(p, base, t))
 
     out.append("<h2>去下单</h2><ol>")
-    out.append("<li>核对上面的参数和 BOM，下载转换好的文件。</li>")
-    out.append(f"<li>在{e(site.name)}上传 Gerber 包，按参数表选工艺；要贴片的再上传 BOM 和 CPL，并在贴片预览里核对每个器件的方向。</li>")
-    out.append("<li>由你自己在网站上付款，然后回到这里标记已下单。</li></ol>")
+    out.append("<li>核对上面的参数和 BOM。</li>")
+    out.append(f"<li>用下面的命令上传文件并填写{e(site.name)}的表单，它停在提交之前；也可以自己下载文件，照着下面的表手工填。</li>")
+    out.append("<li>由你自己在网站上补齐参数、提交订单和付款，然后回到这里标记已下单。</li></ol>")
+    out.append(_plan(plan, plan_error, command, f"{base}/plan.json{t}"))
     out.append(_links(site, any(p.get("bom") for p in v["parts"])))
     if rec["notes"]:
-        out.append(f'<h3>制造备注</h3><p class="dim">下单时请粘贴到{e(site.name)}的订单备注里，它不会自动带过去。</p><div class="box"><pre>{e(rec["notes"])}</pre></div>')
+        out.append(f'<h3>制造备注</h3><p class="dim">手工下单时请粘贴到{e(site.name)}的订单备注里。自动填写只会带到国内站的“PCB订单备注”，JLCPCB 和 SMT 页面要自己粘贴。</p><div class="box"><pre>{e(rec["notes"])}</pre></div>')
     out.append(_actions(rec, order, form))
     out.append(f'<p class="dim"><a href="{e(base)}/files/source.zip{e(t)}">下载收到的全部原始文件</a></p>')
     return document(f"{v['title'] or '下单核对'} · {site.name}", "".join(out), nonce)
+
+
+def _price(q: Dict[str, Any], site: Site, status: str) -> str:
+    """写回的页面价格；没有时说明原因，不显示任何金额。"""
+    p, out = q["live"], ["<h2>实时报价</h2>"]
+    if p is None:
+        if q["unavailable"]:
+            out.append(_box("warn", "还没有价格", q["unavailable"]))
+        else:
+            out.append(f'<p class="dim">没有价格：{"报价已过期" if status == "expired" else "先解决上面的问题并重新报价"}。</p>')
+        return "".join(out)
+    out.append(_table(["项目", f"页面金额（{site.currency}）"], [[e(x["name"]), e(live.money(site, x["amount"]))] for x in p["items"]]
+                      + [["<strong>合计（页面价）</strong>", f"<strong>{e(live.money(site, p['total']))}</strong>"]], num=1))
+    out.append(f'<p class="dim">来源：{e(live.origin(p))}{"，" + e(p["url"]) if p["url"] else ""}。读取时间：{e(live.when(p))}。总价包含：{e("、".join(live.COVERS[c] for c in p["covers"]))}。'
+               + (f'页面交期 {e(p["lead_days"])} 天。' if p["lead_days"] else "") + (f'说明：{e(p["note"])}' if p["note"] else "") + "</p>")
+    if p["components"]:
+        cell = lambda c, k: "—" if k not in c else e(live.money(site, c[k]) if k in ("unit_price", "amount") else c[k])  # noqa: E731
+        out.append(f"<details><summary>页面上的元件单价和库存（{len(p['components'])} 种）</summary>" + _table(["LCSC", "单价", "库存", "数量", "金额"],
+                   [[f'<span class="mono">{e(c["lcsc"])}</span>'] + [cell(c, k) for k in ("unit_price", "stock", "qty", "amount")] for c in p["components"]]) + "</details>")
+    return "".join(out)
+
+
+def _plan(plan: Optional[Dict[str, Any]], error: str, command: str, link: str) -> str:
+    """填单计划的摘要。这里只显示命令，页面本身不能触发上传。"""
+    if plan is None:
+        return _box("bad", "做不出填单计划", [error]) if error else ""
+    out = [_box("bad", "还不能上传填单", plan["blockers"])]
+    several = len(plan["boards"]) > 1
+    for b in plan["boards"]:
+        fields = b["fields"] + b["smt_fields"]
+        fill, rest = [x for x in fields if x["status"] == planning.FILL], [x for x in fields if x["status"] != planning.FILL]
+        out.append(f"<h3>填单计划{' · ' + e(b['name']) if several else ''}</h3>")
+        if fill:
+            out.append(_table(["会替你填", "值", "来源"], [[e(x["name"]), e(x["shown"]), e(x["source"])] for x in fill]))
+        name = lambda x: x["site_label"] if x["key"].startswith("site:") else x["name"]  # noqa: E731
+        out.append(f"<details><summary>不会填、要你决定的 {len(rest)} 项</summary>" + _table(["项目", "情况", "说明"], [[e(name(x)), e(planning.STATUS_WORDS[x["status"]]), e(("" if x["value"] is None else x["shown"] + "。") + x["why"])] for x in rest]) + "</details>")
+        if not b["automatic"]:
+            out.append('<p class="dim">这种板材还没有做自动填写，请照上面的内容自己填。</p>')
+        elif not plan["blockers"]:
+            board = f" --board {_quoted(b['name'])}" if several else ""
+            out.append("".join(f"<p>{e(word)}<br><code>{e(command + board + extra)}</code></p>" for word, extra in
+                               [("上传并填写，在终端里运行（macOS / Linux）：", "")] + ([("PCB 订单审核通过后，再上传 BOM 和 CPL：", " --stage smt")] if "smt" in b["runs"] else [])))
+    out.append(f'<p class="dim">运行后还会再问你一次才上传。登录、验证码、补选参数、下一步、提交和付款都由你在浏览器里操作。 <a href="{e(link)}">查看完整计划（JSON，含文件路径和 sha256）</a></p>')
+    return "".join(out)
+
+
+def _quoted(s: str) -> str:
+    return shlex.quote(re.sub(r"[\x00-\x1f\x7f]", "", s))
 
 
 def _links(site: Site, smt: bool) -> str:

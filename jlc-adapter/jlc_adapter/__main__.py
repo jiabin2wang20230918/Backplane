@@ -26,7 +26,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     print(f"jlc-adapter 已启动：{url}  站点 {service.site.name}（{service.site.host}，{service.site.currency}）")
     print(f"数据目录：{settings.data_dir}")
-    print(f"在 Backplane 里把 order.server 设为 {url}。这里只打包、估价和跳转，不付款、不提交订单。Ctrl-C 退出。", flush=True)
+    print(f"在 Backplane 里把 order.server 设为 {url}。这里只打包、核对和跳转，不估价、不付款、不提交订单；实时价由 Codex 或 Claude Code 用 price.py 写回。Ctrl-C 退出。", flush=True)
 
     def stop(_sig: int, _frame: object) -> None:
         raise KeyboardInterrupt

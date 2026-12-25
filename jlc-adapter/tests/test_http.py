@@ -25,21 +25,20 @@ class QuoteFlow(h.LiveCase):
         self.assertEqual((set(q), q["status"]), ({"id", "token", "status"}, "received"))
         self.assertRegex(q["id"], r"^q_[A-Za-z0-9_-]{1,78}$")
         v = self.settle(q)
-        self.assertEqual((v["id"], v["status"], v["pilot"], v["order"]), (q["id"], "ready", False, None))
+        self.assertEqual((v["id"], v["status"], v["pilot"], v["order"]), (q["id"], "quoted", False, None))
         d = v["quote"]
-        self.assertEqual((d["problems"], d["unavailable"]), ([], []))
-        self.assertIsInstance(d["lead_days"], int)
-        self.assertEqual(d["pay_label"], f"Buy now · ¥{d['total']:.2f}")
-        self.assertIn(f"**¥{d['total']:.2f}**", d["markdown"])
-        self.assertIn("以嘉立创页面最终核价为准", d["markdown"])
+        self.assertEqual((d["problems"], d["total"], d["pay_label"], d["lead_days"]), ([], None, "", 0), "没有写回实时价，就没有金额")
+        self.assertTrue(d["unavailable"])
+        self.assertNotIn("¥", json.dumps(v, ensure_ascii=False))
         self.assertIs(d["shipping"]["ddp"], True)
         self.assertTrue(any("1 行缺 LCSC 编号、1 行存疑" in w for w in d["warnings"]), d["warnings"])
 
         # 核对页与下载
         p = self.call("GET", f"/q/{q['id']}?t={q['token']}")
         self.assertEqual(p.code, 200)
-        for text in ("嘉立创", "jlc.com", "50 × 40 mm", "C1525", "缺失 1", "存疑 1", "https://www.jlc.com/", "以嘉立创页面最终核价为准", f"¥{d['total']:.2f}"):
+        for text in ("嘉立创", "jlc.com", "50 × 40 mm", "C1525", "缺失 1", "存疑 1", "https://www.jlc.com/", "还没有从嘉立创页面读到实时价"):
             self.assertIn(text, p.text)
+        self.assertNotIn("¥", p.text)
         self.assertIn("default-src 'none'", p.headers["Content-Security-Policy"])
         self.assertNotIn("<script", p.text)
         f = lambda name: self.call("GET", f"/q/{q['id']}/files/{name}?t={q['token']}")  # noqa: E731
@@ -220,7 +219,7 @@ class QuoteFlow(h.LiveCase):
             self.assertIn("正在整理", self.call("GET", f"/q/{second['id']}?t={second['token']}").text)
             self.assertEqual(self.press(second, "confirm").code, 409)
             go.set()
-            self.assertEqual(self.settle(second)["status"], "ready")
+            self.assertEqual(self.settle(second)["status"], "quoted")
         with mock.patch.object(self.service.provider, "quote", side_effect=RuntimeError("boom")), mock.patch("traceback.print_exc"):
             bad = self.upload(*h.order()).json
             v = self.settle(bad)
@@ -231,7 +230,7 @@ class QuoteFlow(h.LiveCase):
         self.service._update(bad["id"], status="analysing", error="")
         self.halt()
         self.boot()
-        self.assertEqual(self.settle(bad)["status"], "ready")
+        self.assertEqual(self.settle(bad)["status"], "quoted")
 
     def test_an_unconfirmed_quote_expires_and_a_confirmed_one_does_not(self):
         a, _ = self.quoted()
@@ -242,7 +241,7 @@ class QuoteFlow(h.LiveCase):
         self.assertEqual(self.get(a).json["status"], "expired")
         self.assertIn("已过期", self.call("GET", f"/q/{a['id']}?t={a['token']}").text)
         self.assertEqual(self.press(a, "confirm").code, 409)
-        self.assertEqual(self.get(b).json["status"], "ready")
+        self.assertEqual(self.get(b).json["status"], "quoted")
 
 
 class Estimates(h.LiveCase):
@@ -258,22 +257,18 @@ class Estimates(h.LiveCase):
         long = "名" * 80
         v = self.ask(self.PART, {**self.PART, "name": long}, {"name": "Case", "kind": "3dp", "qty": 1, "options": None, "features": {"volume_cm3": 3}}, {**self.PART, "features": None})
         a, b, c, d = v["parts"]
-        self.assertEqual((a["name"], a["kind"], a["problems"]), ("Main board", "pcb", []))
-        self.assertIsInstance(a["from"], (int, float))
-        self.assertIsInstance(a["lead_days"], int)
+        self.assertEqual((a["name"], a["kind"]), ("Main board", "pcb"))
         self.assertEqual(b["name"], long[:64], "hub 只比前 64 个字符")
-        for bad in (c, d):
-            self.assertIsNone(bad["from"])
-            self.assertTrue(bad["problems"])
-        self.assertEqual(v["label"], f"from ¥{round(a['from'] + b['from'], 2):.2f}")
+        self.assertEqual(v["label"], "")
+        for r in (a, b, c, d):
+            self.assertEqual((r["from"], r["lead_days"]), (None, 0), "没有制造文件就没有实时价，不给金额")
+            self.assertTrue(r["problems"], "hub 靠 problems 说明原因")
+        self.assertIn("上传制造文件后才给出价格", a["problems"][0])
 
-    def test_rules_move_the_price(self):
-        base = self.ask(self.PART)["parts"][0]["from"]
+    def test_bad_options_are_still_said(self):
         opt = lambda **o: {**self.PART, "options": {**self.PART["options"], **o}}  # noqa: E731
-        for dearer in (opt(layers=4), opt(finish="enig"), opt(copper_oz=2), opt(castellated=True), {**self.PART, "qty": 200}, {**self.PART, "features": {**self.PART["features"], "min_drill_mm": 0.15}}):
-            self.assertGreater(self.ask(dearer)["parts"][0]["from"], base, dearer)
-        self.assertTrue(self.ask(opt(via_fill="x"))["parts"][0]["problems"])
-        self.assertTrue(self.ask(opt(layers=3))["parts"][0]["problems"])
+        self.assertIn("via_fill", self.ask(opt(via_fill="x"))["parts"][0]["problems"][0])
+        self.assertIn("层数", self.ask(opt(layers=3))["parts"][0]["problems"][0])
 
     def test_bad_requests(self):
         for body in (b"{", b"[]", b'{"parts":1}'):
@@ -288,14 +283,13 @@ class IntlSite(h.LiveCase):
 
     def test_dollars_and_jlcpcb(self):
         self.assertEqual(self.call("GET", "/v1/health").json["currency"], "USD")
-        self.assertTrue(self.call("POST", "/v1/estimate", {"parts": [Estimates.PART]}).json["label"].startswith("from $"))
         q, v = self.quoted(ship_to="US", ship_region="GA")
-        self.assertRegex(v["quote"]["pay_label"], r"^Buy now · \$\d+\.\d\d$")
+        self.assertIsNone(v["quote"]["total"])
         self.assertEqual((v["currency"], v["quote"]["shipping"]["ddp"]), ("USD", False))
         page = self.call("GET", f"/q/{q['id']}?t={q['token']}").text
         for text in ("JLCPCB", "jlcpcb.com", "https://cart.jlcpcb.com/quote", "US (GA)"):
             self.assertIn(text, page)
-        self.assertNotIn("¥", page)
+        self.assertNotRegex(page, r"[¥$]\s*\d")
 
     def test_an_old_quote_keeps_its_site_after_switching(self):
         q, _ = self.quoted(ship_to="US")

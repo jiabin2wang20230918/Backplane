@@ -135,7 +135,8 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str, path: str, query: Dict[str, Any], body: bytes) -> None:
         svc = self.server.service
         if path == "/v1/health" and method == "GET":
-            self._json(200, {"ok": True, "pricing": True, "service": "jlc-adapter", "version": __version__, "site": svc.site.key, "currency": svc.site.currency, "provider": svc.provider.key})
+            # pricing 为 false 时 hub 会当成服务不可用（fab.rs health_got）；它只表示能接报价，不表示有本地价格
+            self._json(200, {"ok": True, "pricing": True, "price_source": "jlc-page", "service": "jlc-adapter", "version": __version__, "site": svc.site.key, "currency": svc.site.currency, "provider": svc.provider.key})
         elif path == "/v1/catalog" and method == "GET":
             self._json(200, catalog.public())
         elif path == "/v1/estimate" and method == "POST":
@@ -183,7 +184,13 @@ class Handler(BaseHTTPRequestHandler):
         token = query.get("t", [""])[0]
         if method == "GET" and not tail:
             rec = svc.open(qid, token)
-            self._html(200, lambda n: page.render(rec, token, n))
+            made, why = svc.plan(rec) if rec["view"] and rec["status"] in ("ready", "expired") else (None, "")
+            self._html(200, lambda n: page.render(rec, token, n, made, why, svc.fill_command(rec["id"])))
+        elif method == "GET" and tail == "plan.json":
+            made, why = svc.plan(svc.open(qid, token))
+            if made is None:
+                raise Rejected(why, 409)
+            self._json(200, made)
         elif method == "GET" and tail.startswith("files/"):
             name, data = svc.download(svc.open(qid, token), tail[len("files/"):])
             self._send(200, data, _TYPES[catalog.ext_of(name)], {"Content-Disposition": f'attachment; filename="{name}"'})  # 名字只含 ASCII 字母数字与连字符

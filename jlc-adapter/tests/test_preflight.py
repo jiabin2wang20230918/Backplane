@@ -48,11 +48,11 @@ class FakeScript:
 
 class SkillCopy(unittest.TestCase):
     def test_the_whole_skill_is_here_with_its_confirmation_boundaries(self):
-        for name in ("SKILL.md", "references/order.md", "references/assembly.md", "scripts/check_bom_cpl.py", "agents/openai.yaml"):
+        for name in ("SKILL.md", "references/order.md", "references/assembly.md", "references/procurement.md", "scripts/check_bom_cpl.py", "scripts/prepare_purchase.py", "agents/openai.yaml"):
             self.assertTrue((SKILL / name).is_file(), name)
         self.assertEqual(preflight.SCRIPT, SKILL / "scripts" / "check_bom_cpl.py")
         text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("PCB 提交、SMT 提交、付款、生产稿放行、DFM 最终提交、取消、删除、替料分别确认授权", text)
+        self.assertIn("PCB 提交、SMT 提交、商城加购、商城提交、付款、生产稿放行、DFM 最终提交、取消、删除、替料分别确认授权", text)
         self.assertIn("不保存凭证、会话或个人信息", text)
 
     def test_the_script_has_no_way_to_the_network(self):
@@ -143,13 +143,12 @@ class PageTest(FakeScript, h.LiveCase):
         self.assertNotIn("离线核对", self.page(q) + json.dumps(v, ensure_ascii=False))
 
     def test_the_quote_is_made_whatever_the_script_does(self):
-        want = self.quoted()[1]["quote"]["total"]
         for name, (source, reason) in BROKEN.items():
             with self.subTest(name):
                 self.script(source)
                 self.patch("TIMEOUT", 0.5 if name == "超时" else 20.0)
                 q, v = self.quoted()
-                self.assertEqual((v["status"], v["quote"]["problems"], v["quote"]["total"]), ("ready", [], want))
+                self.assertEqual((v["status"], v["quote"]["problems"], v["quote"]["total"]), ("quoted", [], None))
                 self.assertTrue(any("离线核对没有完成" in w for w in v["quote"]["warnings"]))
                 text = self.page(q)
                 self.assertIn("没能核对", text)

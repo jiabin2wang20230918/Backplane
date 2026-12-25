@@ -56,7 +56,7 @@ fn symbol(q: &Value) -> &'static str { match sv(&q["quote"], "currency") { "CNY"
 |---|---|---|
 | `order_view.rs:201` `sum` 的 `label`、`:183` `quote_md` | `Buy now · $X` | `Order at 嘉立创 · ¥X` |
 | `order_view.rs:220` `card_said` | `Quoted. Buy now to place the order.` | `Estimated. Check the files, then order at the fab's site.` |
-| `order_view.rs:109` `customs` | 按 `ddp` 说关税 | 参考价不含运费和税费，以网站核价为准 |
+| `order_view.rs:109` `customs` | 按 `ddp` 说关税 | 按 `live.covers` 说明总价不含什么，以网站付款页为准 |
 | `order.rs:639` `notes_refused` 的 409 | 固定说已付款 | 用服务返回的 `detail`，它能说明是已确认还是已下单 |
 
 `placed` 之后的文案（“Ordered. It's in production.”）仍然适用。适配服务从不返回 `paid`，所以 `Paid` 不会出现。
@@ -68,7 +68,7 @@ fn symbol(q: &Value) -> &'static str { match sv(&q["quote"], "currency") { "CNY"
 - `ui:Buy now` 是端到端测试用的控件名，不要改。
 - 手机上打不开 `127.0.0.1` 链接。可以在链接主机是回环地址时，让手机端不显示按钮，改为提示“在电脑上打开”。
 
-适配服务要改的只有 `providers.py` 里拼 `quote` 的几行。先发布 hub，再改 `pay_label` 的前缀；反过来做，旧 hub 会把人民币总价显示成 `$`。
+适配服务要改的只有 `live.py` 里拼 `quote` 的几行。先发布 hub，再改 `pay_label` 的前缀；反过来做，旧 hub 会把人民币总价显示成 `$`。
 
 ## 4. 随 hub 自动启动适配服务
 

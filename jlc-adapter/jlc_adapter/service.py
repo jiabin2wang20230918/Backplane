@@ -1,6 +1,6 @@
-"""报价的存储与状态机：received → analysing → ready | failed，未确认的过期后为 expired。
+"""报价的存储与状态机：received → analysing → ready | failed，未确认的过期后为 expired。对外还有 quoted：文件已就绪，还没有写回实时价。
 
-每个报价一个目录 <data>/quotes/<id>/：record.json（状态、报价、备注；token 只存 sha256）、source.zip（收到的原始文件）、out/（转换结果）。
+每个报价一个目录 <data>/quotes/<id>/：record.json（状态、报价、备注；token 只存 sha256）、source.zip（收到的原始文件）、out/（转换结果）、live_price.json（price.py 写回的页面价格）。
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import threading
@@ -20,7 +21,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import eda, gerber
+from . import eda, gerber, live, plan
 from .config import SITES, ConfigError, Settings
 from .manifest import Rejected, parse_manifest, receive
 from .providers import OrderProvider, make
@@ -62,6 +63,19 @@ class Store:
 
     def save(self, rec: Dict[str, Any]) -> None:
         _write(self.dir(rec["id"]) / "record.json", json.dumps(rec, ensure_ascii=False).encode("utf-8"))
+
+    def live_price(self, qid: str) -> Any:
+        """price.py 写回的内容；没有时为 None，读不出来时为空对象。"""
+        try:
+            return json.loads((self.dir(qid) / live.FILE).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def save_live_price(self, qid: str, stored: Dict[str, Any]) -> None:
+        """单独一个文件：写回发生在另一个进程里，不能和服务抢着改 record.json。"""
+        _write(self.dir(qid) / live.FILE, json.dumps(stored, ensure_ascii=False).encode("utf-8"))
 
     def create(self, rec: Dict[str, Any], source: bytes) -> None:
         d = self.dir(rec["id"])
@@ -108,11 +122,7 @@ class Service:
         if len(parts) > LABEL_PARTS_MAX:
             raise Rejected(f"零件太多（最多 {LABEL_PARTS_MAX} 个）")
         rows = [self.provider.estimate(p) for p in parts]
-        total = round(sum(r["from"] or 0 for r in rows), 2)
-        priced = any(r["from"] is not None for r in rows)
-        # hub 只认以 "from " 开头的标签（fab.rs label）；整数不带小数
-        shown = f"{total:.0f}" if total == int(total) else f"{total:.2f}"
-        return {"label": f"from {self.site.symbol}{shown}" if priced else "", "currency": self.site.currency, "site": self.site.key, "parts": rows}
+        return {"label": "", "currency": self.site.currency, "site": self.site.key, "parts": rows}
 
     # ---- 报价 ----
 
@@ -139,7 +149,7 @@ class Service:
             except Exception:  # 一份报价出错不能停掉后台线程
                 traceback.print_exc(file=sys.stderr)
                 try:
-                    self._update(qid, status="failed", error="打包或估价时出错，详情见适配服务的日志")
+                    self._update(qid, status="failed", error="打包时出错，详情见适配服务的日志")
                 except Exception:
                     traceback.print_exc(file=sys.stderr)
 
@@ -162,7 +172,8 @@ class Service:
         out = self.store.dir(qid) / "out"
         for name, data in result.outputs.items():
             _write(out / name, data)
-        self._update(qid, status="ready", quote=result.quote, view=result.view, outputs=sorted(result.outputs), error="")
+        digests = {name: hashlib.sha256(data).hexdigest() for name, data in result.outputs.items()}  # 上传前用它确认文件没被改过
+        self._update(qid, status="ready", quote=result.quote, view=result.view, outputs=sorted(result.outputs), sha256=digests, error="")
 
     # ---- 读取与使用者的动作 ----
 
@@ -174,17 +185,21 @@ class Service:
             raise Rejected("没有这份报价", 404)
         if not token or not hmac.compare_digest(hashlib.sha256(token.encode("utf-8", "replace")).hexdigest(), rec["token_sha256"]):
             raise Rejected("token 不对", 401)
-        ordered = (rec["order"] or {}).get("status") in _ORDERED
-        if rec["status"] == "ready" and not ordered and not rec["confirmed_at"] and self.clock() - rec["created"] > self.settings.quote_ttl_days * 86400:
-            rec["status"] = "expired"
+        rec = with_expiry(rec, self.clock(), self.settings.quote_ttl_days)
+        if rec["quote"]:  # 只给这次应答用，不写回 record.json
+            rec["shown"] = live.compose(rec, live.restore(self.store.live_price(qid)), live.command("show", qid, self.settings.data_dir, self.settings.quote_ttl_days))
         return rec
 
     def public(self, rec: Dict[str, Any]) -> Dict[str, Any]:
-        """GET /v1/quotes/<id>。`pilot` 恒为 false：为 true 时 hub 会说"测试付款"。"""
-        out = {"id": rec["id"], "status": rec["status"], "pilot": False, "site": rec["site"], "currency": SITES[rec["site"]].currency,
+        """GET /v1/quotes/<id>。`pilot` 恒为 false：为 true 时 hub 会说"测试付款"。
+
+        还没有实时价时状态是 quoted 而不是 ready：hub 只在状态变化时更新订单卡（order.rs watch），写回后变成 ready，价格和 Buy now 才会自己出现。
+        """
+        waiting = rec["status"] == "ready" and bool(rec["shown"]["unavailable"])
+        out = {"id": rec["id"], "status": "quoted" if waiting else rec["status"], "pilot": False, "site": rec["site"], "currency": SITES[rec["site"]].currency,
                "order": rec["order"], "confirmed": bool(rec["confirmed_at"]), "notes": rec["notes"]}
         if rec["quote"]:
-            out["quote"] = rec["quote"]
+            out["quote"] = rec["shown"]
         if rec["status"] == "failed":
             out["error"] = rec["error"]
         return out
@@ -228,12 +243,31 @@ class Service:
             order = {"status": new, "tracking": (re.sub(r"[\x00-\x1f\x7f]", "", tracking).strip()[:100] or (rec["order"] or {}).get("tracking", "")) if new in ("shipped", "delivered") else "", "at": int(self.clock())}
             self._update(qid, order=order)
 
+    def plan(self, rec: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
+        """(填单计划, 做不出来的原因)。只读本地文件；真正上传只能由使用者在终端里运行 fill.py。"""
+        try:
+            return plan.build(rec, self.store.dir(rec["id"])), ""
+        except plan.PlanError as e:
+            return None, str(e)
+
+    def fill_command(self, qid: str) -> str:
+        script = Path(__file__).resolve().parent.parent / "fill.py"
+        return " ".join(map(shlex.quote, ["python3", str(script), "upload", qid, "--data-dir", str(self.settings.data_dir.resolve())]))
+
     def download(self, rec: Dict[str, Any], name: str) -> Tuple[str, bytes]:
         if name == "source.zip":
             return f"{rec['id']}-source.zip", (self.store.dir(rec["id"]) / name).read_bytes()
         if name not in rec["outputs"]:  # 只给记录里登记过的名字，路径穿越到不了文件系统
             raise Rejected("没有这个文件", 404)
         return name, (self.store.dir(rec["id"]) / "out" / name).read_bytes()
+
+
+def with_expiry(rec: Dict[str, Any], now: float, ttl_days: int) -> Dict[str, Any]:
+    """没确认也没下单的报价，过了期限就换算成 expired。"""
+    ordered = (rec["order"] or {}).get("status") in _ORDERED
+    if rec["status"] == "ready" and not ordered and not rec["confirmed_at"] and now - rec["created"] > ttl_days * 86400:
+        rec["status"] = "expired"
+    return rec
 
 
 def _with_site(s: Settings, site: str) -> Settings:

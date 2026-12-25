@@ -1,4 +1,4 @@
 interface:
-  display_name: "嘉立创 PCB 打样与 SMT 贴片"
-  short_description: "核对生产文件、上传 BOM 和坐标、比较贴片费用并复核 DFM"
-  default_prompt: "用 $jlc-pcb-smt 核对当前项目的嘉立创打样和贴片文件，列出下一步和需要我确认的事项。"
+  display_name: "嘉立创 PCB 打样、SMT 贴片与散件采购"
+  short_description: "核对生产文件和贴片方向，生成立创商城采购 BOM，复核配单、起购量与结算价"
+  default_prompt: "用 $jlc-pcb-smt 核对当前项目的厂贴和手焊清单，生成立创商城采购 BOM，先不要上传。"

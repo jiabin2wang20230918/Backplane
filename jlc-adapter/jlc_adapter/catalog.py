@@ -121,7 +121,7 @@ def public() -> Dict[str, Any]:
     """GET /v1/catalog 的内容。"""
     def spec(allowed: Any) -> Any:
         return {"type": "bool"} if allowed == BOOL else {"type": "number"} if allowed == NUMBER else {"type": "any"} if allowed is None else {"type": "choice", "choices": allowed, "default": allowed[0]}
-    return {"kinds": {k: {"options": {n: spec(a) for n, a in o.items()}, "features": FEATURES[k], "assembled": k == "pcb", "priced": k in BOARD_KINDS} for k, o in OPTIONS.items()}}
+    return {"kinds": {k: {"options": {n: spec(a) for n, a in o.items()}, "features": FEATURES[k], "assembled": k == "pcb", "priced": False} for k, o in OPTIONS.items()}}
 
 
 def describe(kind: str, options: Any) -> List[Tuple[str, str]]:
