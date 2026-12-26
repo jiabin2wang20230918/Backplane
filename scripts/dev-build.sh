@@ -315,6 +315,10 @@ mkdir -p "$D/assets"; cp "$ROOT/assets/icons.json" "$D/assets/icons.json" || { e
 [ -d "$ROOT/assets/cat-rigs" ] && { rm -rf "$D/assets/cat-rigs"; cp -r "$ROOT/assets/cat-rigs" "$D/assets/cat-rigs"; }
 mark "kistack"
 sh "$ROOT/scripts/build-kistack.sh" "$D/kistack" >/dev/null || { echo "dev-build: KiStack missing or not the pinned commit (deploy/kistack.lock)" >&2; exit 1; }
+mark "order adapter"
+# the JLC order adapter and its own Python (deploy/jlc-adapter-python.lock.json, fetched once into ~/.cache): the hub starts it from beside itself. A build
+# without it is still good: Buy it says the order service is not running, and one started by hand on its port is used
+python3 "$ROOT/scripts/jlc-adapter.py" build "$D/jlc-adapter" > /dev/null 2> "$DEV/.jlc-adapter-build.log" || { rm -rf "$D/jlc-adapter"; echo "warning: no order adapter in this build: $(tail -1 "$DEV/.jlc-adapter-build.log")" >&2; }
 printf '%s\n' "$BACKPLANE_COMMIT" > "$D/COMMIT"
 # a build without the Browser is not published: the person's Browser tab and the agents' preview_* tools would stop working with no error until the next build
 # (the window built without cef, the runtime missing or a link to it broken, or no browser helper). GPUI_FEATURES set to something without cef opts out.

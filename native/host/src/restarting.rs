@@ -100,6 +100,7 @@ pub fn on_exit() {
     crate::tray::shutdown();
     crate::files::kicad::embed::shutdown_all();
     crate::solidcraft::embed::shutdown_all();
+    crate::settings::jlc_adapter::shutdown();
     crate::agents::proc::shutdown_all();
 }
 

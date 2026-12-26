@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import eda, gerber, live, plan
-from .config import SITES, ConfigError, Settings
+from .config import ROOT, SITES, ConfigError, Settings, python_command
 from .manifest import Rejected, parse_manifest, receive
 from .providers import OrderProvider, make
 
@@ -251,8 +251,7 @@ class Service:
             return None, str(e)
 
     def fill_command(self, qid: str) -> str:
-        script = Path(__file__).resolve().parent.parent / "fill.py"
-        return " ".join(map(shlex.quote, ["python3", str(script), "upload", qid, "--data-dir", str(self.settings.data_dir.resolve())]))
+        return " ".join(map(shlex.quote, [*python_command(), str(ROOT / "fill.py"), "upload", qid, "--data-dir", str(self.settings.data_dir.resolve())]))
 
     def download(self, rec: Dict[str, Any], name: str) -> Tuple[str, bytes]:
         if name == "source.zip":

@@ -24,6 +24,7 @@ pub mod claude_usage;
 pub mod diagnostics;
 pub mod driver;
 pub mod fab; pub mod skill_install;
+pub mod jlc_adapter;
 pub mod order;
 pub mod order_view;
 pub mod fallback;

@@ -10,7 +10,10 @@ use crate::{api::{Caller, Fut, RpcHandler}, files::kicad, hub::Hub};
 use serde_json::{json, Map, Value};
 use std::{io::Write, path::{Path, PathBuf}, sync::Arc}; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
-pub const DEFAULT_SERVER: &str = "https://2.29.106.88";
+/// The default order server: the JLC adapter that ships beside the hub, which the hub runs (settings/jlc_adapter.rs).
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
+/// curl's `--noproxy` for this machine: a proxy the person's shell names (`http_proxy`) never gets a request to the order service here.
+pub(crate) const LOOPBACK_HOSTS: &str = "127.0.0.1,localhost,::1";
 /// What the person is told when the server cannot be reached at all (curl's 000), not curl's own words.
 pub const UNREACHABLE: &str = "the order server is not reachable: check this machine's internet connection, then Retry";
 
@@ -180,17 +183,23 @@ pub(crate) fn server_host(url: &str) -> Option<String> {
 }
 /// The order server to use: the setting (or the default), or "" when the setting is not a usable address (nothing is then sent anywhere).
 pub(crate) fn server_of(setting: &str) -> String {
-    let s = setting.trim(); let s = if s.is_empty() { DEFAULT_SERVER } else { s };
-    let env = std::env::var("BACKPLANE_ORDER_SERVER").unwrap_or_default();
-    let chosen = if s == DEFAULT_SERVER && !env.is_empty() { env }
-    // a test hub (stand-in agents) with no address of its own never reaches the real server
-    else if s == DEFAULT_SERVER && std::env::var_os("BACKPLANE_AGENTS").is_some() { "http://127.0.0.1:9".into() } else { s.to_string() };
+    let chosen = pick_server(setting.trim(), &std::env::var("BACKPLANE_ORDER_SERVER").unwrap_or_default(), std::env::var_os("BACKPLANE_AGENTS").is_some());
     let chosen = chosen.trim_end_matches('/').to_string();
     if server_host(&chosen).is_some() { chosen } else { String::new() }
 }
-/// curl's scheme limits for a request to `server`: https only, except http to loopback; redirects only to https, and none followed at all.
-pub(crate) fn order_proto(server: &str) -> [&'static str; 6] {
-    ["--proto", if server.starts_with("http://") { "=http,https" } else { "=https" }, "--proto-redir", "=https", "--max-redirs", "0"]
+/// A set address wins over the environment's, also when it is the default's own; the environment replaces only the default. A test hub (stand-in
+/// agents) with no other address never reaches the order service of the machine it runs on.
+fn pick_server(set: &str, env: &str, test_hub: bool) -> String {
+    if set.is_empty() && !env.is_empty() { env.into() }
+    else if test_hub && (set.is_empty() || set == DEFAULT_SERVER) { "http://127.0.0.1:9".into() }
+    else if set.is_empty() { DEFAULT_SERVER.into() } else { set.into() }
+}
+/// curl's limits for a request to `server`: https only, except http to loopback, which goes past any proxy; redirects only to https, and none followed at all.
+pub(crate) fn order_proto(server: &str) -> Vec<&'static str> {
+    let here = server.starts_with("http://"); // loopback only (`server_host`)
+    let mut v = vec!["--proto", if here { "=http,https" } else { "=https" }, "--proto-redir", "=https", "--max-redirs", "0"];
+    if here { v.extend(["--noproxy", LOOPBACK_HOSTS]) }
+    v
 }
 /// What the person reads of where files go: the host, and a flag when it is not the built-in one.
 pub(crate) fn server_label(server: &str) -> String {
@@ -210,11 +219,11 @@ pub(crate) fn install_id(home: &Path) -> String {
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f).and_then(|mut h| h.write_all(id.as_bytes())); id
 }
-/// Od.est.got: the server's answer as the card's fields, or why there is none.
+/// Od.est.got: the server's answer as the card's fields, or why there is none. A 000 has a body only when `curl` below sent nothing and says why.
 pub(crate) fn est_got(code: &str, body: &str) -> Value {
     if code.starts_with('2') { return serde_json::from_str(body).unwrap_or(Value::Null) }
     let said = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(str::to_string));
-    json!({"error": if code == "000" { UNREACHABLE.to_string() } else { said.unwrap_or_else(|| format!("the order server said {code}")) }, "http": code})
+    json!({"error": said.unwrap_or_else(|| if code == "000" { UNREACHABLE.to_string() } else { format!("the order server said {code}") }), "http": code})
 }
 /// An answer that says only that the server is busy or away (unreachable, 429, 5xx behind nginx during a restart): the thing asked about is not lost, so ask again.
 pub(crate) fn transient(a: &Value) -> bool {
@@ -223,6 +232,8 @@ pub(crate) fn transient(a: &Value) -> bool {
 }
 /// One request through a curl config in the secrets folder (the URL, headers and body never on a command line). (status code, body)
 pub(crate) fn curl(home: &Path, url: &str, headers: &[String], body: Option<&str>) -> (String, String) {
+    // the order service here is not running (its port may be another program's): nothing is sent, and the reason is the answer
+    if let Some(why) = super::jlc_adapter::refusal(url) { return ("000".into(), json!({"error": why}).to_string()) }
     let dir = home.join("secrets");
     if std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).is_err() { return ("000".into(), String::new()) }
     // unique per call: two requests in one home (a watch and a status ask) must never share a config/out file, whatever the clock says
@@ -718,7 +729,17 @@ mod tests {
     }
     #[test] fn curl_to_the_order_server_is_https_only_off_loopback() {
         assert_eq!(order_proto("https://a.b")[1], "=https"); assert_eq!(order_proto("http://127.0.0.1:9")[1], "=http,https"); assert!(order_proto("https://a.b").windows(2).any(|w| w == ["--proto-redir", "=https"]));
+        assert!(order_proto(DEFAULT_SERVER).windows(2).any(|w| w == ["--noproxy", LOOPBACK_HOSTS]) && !order_proto("https://a.b").contains(&"--noproxy"), "a proxy never stands between the hub and this machine's order service");
         assert!(server_label("https://order.example.com").contains("NOT Backplane's built-in")); assert!(!server_label(DEFAULT_SERVER).contains("NOT")); assert!(server_label("").contains("NO VALID"));
+    }
+    #[test] fn a_set_address_wins_and_the_default_is_this_machines_order_service() {
+        assert_eq!(pick_server("", "", false), DEFAULT_SERVER); assert!(server_host(DEFAULT_SERVER).is_some());
+        assert_eq!(pick_server("", "http://127.0.0.1:1", false), "http://127.0.0.1:1", "the environment replaces the default");
+        for set in ["https://my.server", DEFAULT_SERVER] { assert_eq!(pick_server(set, "http://127.0.0.1:1", false), set, "and never an address that was set") }
+        assert_eq!(pick_server(DEFAULT_SERVER, "", true), "http://127.0.0.1:9", "a test hub never orders through the machine's own");
+    }
+    #[test] fn a_server_out_of_reach_says_why_when_the_hub_knows() {
+        assert_eq!(est_got("000", "")["error"], UNREACHABLE); let a = est_got("000", r#"{"error":"port 8787 is used"}"#); assert_eq!(a["error"], "port 8787 is used"); assert!(transient(&a), "asked again, never the end of a quote");
     }
     #[test] fn the_order_server_of_a_test_hub_is_never_the_real_one() {
         let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());

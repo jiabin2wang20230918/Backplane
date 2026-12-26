@@ -69,6 +69,10 @@ else no install "/hello said '$(hello)', wanted $VER $COMMIT; $(tail -3 "$T/inst
 if "$B/backplane-step2glb$X" "$ROOT/test/files/fixtures/mesh/bracket.step" "$T/bracket.glb" > "$T/step.out" 2>&1 && [ -s "$T/bracket.glb" ] && [ "$(head -c 4 "$T/bracket.glb")" = glTF ]; then ok step2glb "bracket.step -> $(wc -c < "$T/bracket.glb") bytes of GLB"
 else no step2glb "$(tail -2 "$T/step.out")"; fi
 [ -x "$B/backplane-browser$X" ] && ok browser "backplane-browser beside the hub" || no browser "no backplane-browser$X in builds/$TAG"
+# the order adapter on its own Python (this hub, on stand-in agents, starts none): it comes up on a free port and ends as its stdin closes
+AP=$B/jlc-adapter/python/bin/python3; [ -z "$win" ] || AP=$B/jlc-adapter/python/python.exe
+if "$AP" -I -B -X utf8 "$B/jlc-adapter/run.py" --port 0 --data-dir "$T/jlc" --exit-on-stdin-close < /dev/null > "$T/jlc.out" 2>&1 && grep -q 'http://127.0.0.1:' "$T/jlc.out"; then ok jlc-adapter "$("$AP" -V 2>&1): it answers and ends with its stdin"
+else no jlc-adapter "$(tail -2 "$T/jlc.out")"; fi
 
 # 3. the client against the hub, the Browser tab on a local page; it must draw, with every asset there
 cat > "$T/script.json" <<JSON

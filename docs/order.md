@@ -72,7 +72,7 @@ The agents' instructions are built in `native/host/src/agents/prompt.rs` (`order
 ## The server
 
 `order/` (Python): see `order/README.md` for the API, pricing, security and deployment.
-- The app's default server is `Order.server()`; the `order.server` setting replaces it. `BACKPLANE_ORDER_SERVER` in the hub's environment replaces only the default: every test hub (skills/backplane-e2e/hub.sh, test/tools and desktop/test harnesses, scripts/test.sh, the smoke scripts) sets it to a dead local address, so with Ordering on by default no test reaches the real server; hub.sh also starts with Ordering off, and a story that orders sets `order.server` to its own stand-in.
+- The app's default server is the JLC order adapter on this machine, `http://127.0.0.1:8787` (`settings/fab.rs` `DEFAULT_SERVER`). It ships beside the hub with its own Python (`jlc-adapter/`, `scripts/jlc-adapter.py`), and the hub starts it, uses one that already runs there, and stops the one it started (`settings/jlc_adapter.rs`; `jlc-adapter/README.md`). While another program holds the port nothing is sent there, and every estimate and quote says why. The `order.server` setting replaces the default. `BACKPLANE_ORDER_SERVER` in the hub's environment replaces only the default: every test hub (skills/backplane-e2e/hub.sh, test/tools and desktop/test harnesses, scripts/test.sh, the smoke scripts) sets it to a dead local address, so with Ordering on by default no test reaches the real server; hub.sh also starts with Ordering off, and a story that orders sets `order.server` to its own stand-in.
 - The fab's price models are a private pack (`FAB_VENDOR`), not in this repository.
 
 ## Checking it end to end

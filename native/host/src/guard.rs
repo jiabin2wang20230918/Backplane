@@ -48,6 +48,15 @@ pub fn incident(what: &str, why: &str, did: &str) {
     eprintln!("backplane-hub: {what}: {why}; {did}");
     if let Some(d) = dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("incidents.jsonl")) { let _ = writeln!(f, "{}", json!({"at": now_s(), "what": what, "why": why, "did": did})); } }
 }
+/// Closes an `incident` of the hub's that no longer holds (`open_incident_for` reads `clears`). Writes nothing when none is open.
+pub fn incident_over(what: &str) {
+    let Some(f) = dir().map(|d| d.join("incidents.jsonl")) else { return };
+    let text = std::fs::read_to_string(&f).unwrap_or_default();
+    let last = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["what"] == what || v["clears"] == what);
+    if !last.is_some_and(|v| v["what"] == what) { return }
+    eprintln!("backplane-hub: {what}: over");
+    use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&f) { let _ = writeln!(f, "{}", json!({"at": now_s(), "what": format!("{what}: over"), "why": "", "did": "", "clears": what})); }
+}
 /// `BACKPLANE_FAULT=panic:<step>` or `hang:<step>`, for test/guard/faults.sh: a real hub, failing in a real place. Read at the start of a step only.
 fn fault(name: &str) -> Option<&'static str> {
     let v = std::env::var("BACKPLANE_FAULT").ok()?;

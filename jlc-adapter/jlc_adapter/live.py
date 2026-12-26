@@ -12,11 +12,10 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from .bom import MATCHED, MISSING, SUSPECT
-from .config import SITES, Site
+from .config import ROOT, SITES, Site, python_command
 from .manifest import Rejected
 
 FILE = "live_price.json"
-ROOT = Path(__file__).resolve().parent.parent
 GUIDE = ROOT / "skills" / "jlc-live-quote" / "SKILL.md"
 SOURCES = {"web": "官网", "jlc-assistant": " jlc-assistant"}
 COVERS = {"pcb": "裸板", "smt": "贴装", "components": "元件费", "shipping": "运费", "tax": "税费"}
@@ -202,7 +201,7 @@ def origin(price: Dict[str, Any]) -> str:
 
 
 def command(verb: str, qid: str, data_dir: Path, ttl_days: int) -> str:
-    args = ["python3", str(ROOT / "price.py"), verb, qid, "--data-dir", str(data_dir.resolve())] + (["--quote-ttl-days", str(ttl_days)] if ttl_days != 7 else [])
+    args = [*python_command(), str(ROOT / "price.py"), verb, qid, "--data-dir", str(data_dir.resolve())] + (["--quote-ttl-days", str(ttl_days)] if ttl_days != 7 else [])
     return " ".join(map(shlex.quote, args))
 
 

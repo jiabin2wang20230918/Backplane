@@ -21,7 +21,7 @@ description: 用已安装的 browser-use 技能打开嘉立创官网或 jlc-assi
 
 ## 步骤
 
-命令里的 `price.py` 在 `jlc-adapter/` 目录。报价给出的起始命令已经带好绝对路径和 `--data-dir`，照抄即可；下面几条命令也要带上同一个 `--data-dir`。
+报价给出的起始命令已经带好 Python、`price.py` 的绝对路径和 `--data-dir`，照抄即可（在 PowerShell 里前面加 `& `）。下面写的 `python3 jlc-adapter/price.py` 是简写：换成起始命令里 `price.py` 及之前的部分，并带上同一个 `--data-dir`。不要改用系统的 `python3`：一体安装时用户可能没装 Python，macOS 上还会弹出安装窗口。
 
 1. **取文件和参数。**
 

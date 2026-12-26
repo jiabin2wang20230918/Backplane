@@ -31,8 +31,8 @@ def check(bom_name: str, bom: bytes, cpl_name: str, cpl: bytes) -> Dict[str, Any
         paths = [tmp / bom_name, tmp / cpl_name]  # 用下载时的文件名，提示里的“文件:行号”才对得上
         for path, data in zip(paths, (bom, cpl)):
             path.write_bytes(data)
-        # -I：不受环境变量和当前目录影响；-X utf8：Windows 旧代码页也能输出中文
-        run = subprocess.run([sys.executable, "-I", "-X", "utf8", str(SCRIPT), *map(str, paths)], cwd=str(tmp), stdin=subprocess.DEVNULL,
+        # -I：不受环境变量和当前目录影响；-B：不往安装目录写字节码；-X utf8：Windows 旧代码页也能输出中文
+        run = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(SCRIPT), *map(str, paths)], cwd=str(tmp), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return _failed(f"核对脚本超过 {TIMEOUT:g} 秒没有结束")

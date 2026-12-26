@@ -15,6 +15,7 @@ notices for everything else in this archive, one folder per component.
 | `step2glb/` | Open CASCADE Technology 7.9.2, linked statically into the STEP mesher (`NOTICE.md`: its source and how to relink) | backplane-step2glb | LGPL-2.1 with Open CASCADE's exception |
 | `cef/` | Chromium Embedded Framework (`LICENSE.txt`) and Chromium's own credits for every library it carries (`CREDITS.html`). Linux only | libcef.so and its files | BSD-3-Clause; Chromium's are listed in `CREDITS.html` |
 | `silero-vad/` | Silero VAD, the model dictation finds speech with | silero_vad.onnx | MIT |
+| `python/` | CPython, built by python-build-standalone, which runs the order adapter (`NOTICE.md`: the version, and the libraries in it) | jlc-adapter/python | PSF-2.0; the libraries' own |
 | `voice-engine/` | Dictation's local engine (sherpa-onnx, ONNX Runtime, the Parakeet models): downloaded when you turn it on, not shipped | not in the archive | Apache-2.0, MIT, CC-BY-4.0 |
 | `fonts/` | JetBrains Mono (`OFL.txt`), Spleen (`SPLEEN-LICENSE`) | assets/fonts, and compiled into backplane-gpui | OFL-1.1, BSD-2-Clause |
 | `fonts/noto-sans-cjk-jp/` | Noto Sans CJK JP, subset to JIS X 0208 and the catalog's Japanese (`OFL.txt`, `SOURCE.txt`) | assets/fonts/noto-sans-cjk-jp, compiled into the Linux backplane-gpui | OFL-1.1 |

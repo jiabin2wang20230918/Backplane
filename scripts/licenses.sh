@@ -39,6 +39,7 @@ esac
 
 case "$t" in linux-*) put quickjs-ng "$root/native/host/cm-jail/quickjs/LICENSE" ;; esac
 put silero-vad "$src/silero-vad/LICENSE"
+put python "$src/python/NOTICE.md" "$src/python/PSF-LICENSE.txt"   # the order adapter's own Python (jlc-adapter/python, scripts/jlc-adapter.py)
 put voice-engine "$src/voice-engine/NOTICE.md" "$src/voice-engine/sherpa-onnx-LICENSE" "$src/voice-engine/onnxruntime-LICENSE" "$src/voice-engine/CC-BY-4.0.txt"
 put fonts "$root/assets/fonts/jetbrains-mono/OFL.txt" "$root/assets/fonts/SPLEEN-LICENSE"
 put fonts/noto-sans-cjk-jp "$root/assets/fonts/noto-sans-cjk-jp/OFL.txt" "$root/assets/fonts/noto-sans-cjk-jp/SOURCE.txt"   # compiled into the Linux client only; shipped everywhere, it is small

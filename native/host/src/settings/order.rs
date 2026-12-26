@@ -424,6 +424,7 @@ fn upload(home: &Path, server: &str, install: &str, dir: &Path, ps: &[String]) -
     let q = crate::settings::webhook::q; let sec = home.join("secrets");
     if std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&sec).is_err() { return json!({"error":"the upload could not be prepared"}) }
     if crate::settings::fab::server_host(server).is_none() { return json!({"error":"the order server is not a usable address: nothing was sent"}) }
+    if let Some(why) = crate::settings::jlc_adapter::refusal(server) { return json!({"error":format!("{why}; nothing was sent"),"http":"000"}) }
     let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())); let (cfg, out) = (sec.join(format!("o-{nonce}.curl")), sec.join(format!("o-{nonce}.out")));
     let mut c = format!("url = {}\n", q(&format!("{server}/v1/quotes"))); for h in heads(install) { c.push_str(&format!("header = {}\n", q(&h))) }
     c.push_str(&format!("form = {}\n", q("manifest=<manifest.json"))); for p in ps { c.push_str(&format!("form = {}\n", q(&format!("file=@\"{p}\";filename=\"{p}\"")))) }
@@ -639,7 +640,7 @@ pub fn notes_text(raw: &str) -> Result<String, String> {
 pub fn notes_refused(code: &str, body: &str) -> String {
     let said = serde_json::from_str::<Value>(body).ok().and_then(|v| v["detail"].as_str().or(v["error"].as_str()).map(str::to_string)).filter(|s| !s.trim().is_empty());
     let why = match code {
-        "000" => crate::settings::fab::UNREACHABLE.to_string(),
+        "000" => said.unwrap_or_else(|| crate::settings::fab::UNREACHABLE.to_string()),
         "409" => "this quote is already paid, so its notes can no longer change".to_string(),
         _ => said.unwrap_or_else(|| format!("the order server said {code}")),
     };
@@ -789,7 +790,7 @@ mod tests {
         for p in ["", "/etc/passwd", "../x", "a/../../b", "a\"b", "a\\b", "a;b", "a\nb", "a\u{7f}"] { assert!(!safe(p), "{p:?}") }
         let r = tmp("send"); let f = "mfg/1/a.zip"; put(r.join(f), "z"); let m = json!({"ship_to":"Germany","parts":[{"name":"Main","qty":5,"assemble":2}],"files":{"a.zip":"h"}}); put(r.join("mfg/1/manifest.json"), &m.to_string());
         let (_, ps, h) = sendable(&r, "mfg/1").unwrap(); assert_eq!(ps, ["a.zip"]); assert_eq!(h.len(), 64);
-        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER), "Send 1 file from mfg/1 to Backplane's quote service (2.29.106.88)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
+        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER), "Send 1 file from mfg/1 to Backplane's quote service (127.0.0.1:8787)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
         let us = json!({"ship_to":"US","ship_region":"GA","parts":[{"name":"Main","qty":5}],"files":{"a.zip":"h"}}); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("(evil.example, NOT Backplane's built-in"), "the real host is named and flagged"); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("\nShips to US (GA) · Main ×5\n"), "the state it ships to is shown with the country");
         assert!(sendable(&r, "mfg/../mfg/1").is_none()); assert!(sendable(&r, "mfg/2").is_none(), "no manifest");
         crate::plat::fs::symlink("/etc/passwd", r.join("mfg/1/b.zip")).unwrap(); assert!(sendable(&r, "mfg/1").is_none(), "a folder holding a link is refused, listed or not"); std::fs::remove_file(r.join("mfg/1/b.zip")).unwrap();

@@ -42,6 +42,7 @@ for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak i
 [ ! -f "$src/COMMIT" ] || cp "$src/COMMIT" "$tmp/"
 [ ! -f "$src/HAIKU" ] || cp "$src/HAIKU" "$tmp/"
 [ ! -d "$src/assets" ] || cp -r "$src/assets" "$tmp/"
+[ ! -d "$src/jlc-adapter" ] || cp -r "$src/jlc-adapter" "$tmp/"   # the order adapter and its Python, which the hub starts
 # Keep the optional GPU renderer and its runtime together in the atomic cut.
 # SEXCRANDR_BUNDLE points to the output directory of build-sexcrandr.sh.
 # An opt-in persistent dev install survives new main builds without downloading

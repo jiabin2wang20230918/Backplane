@@ -1,0 +1,23 @@
+{
+  "source": "https://github.com/astral-sh/python-build-standalone/releases/download",
+  "release": "20251014",
+  "python": "3.13.9",
+  "targets": {
+    "darwin-arm64": {
+      "triple": "aarch64-apple-darwin",
+      "sha256": "52721745b0fa3196e4d0381fa5c06dda1d54343b90d49d90c3bba52d1171bd98"
+    },
+    "linux-x64": {
+      "triple": "x86_64-unknown-linux-gnu",
+      "sha256": "c0ccda275948c79996e46993c2c5476ff5cca606dee530f1dea712179131b348"
+    },
+    "linux-arm64": {
+      "triple": "aarch64-unknown-linux-gnu",
+      "sha256": "baa3d107d17e4328448e30c3c9c83cca0eb41ca7a37c10982e14d46a5c3db07d"
+    },
+    "windows-x64": {
+      "triple": "x86_64-pc-windows-msvc",
+      "sha256": "76e0a9749c4deeb975a4b6b36d54be4e43f0c2a4c654bedab5d2e4d62dbc3006"
+    }
+  }
+}

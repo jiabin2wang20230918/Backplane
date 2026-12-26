@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 
 class ConfigError(Exception):
@@ -30,6 +30,17 @@ SITES = {
 }
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def python_command() -> List[str]:
+    """写进命令里给人和 agent 照抄的 Python。随包的写绝对路径：用户可能没装 Python，macOS 的系统 python3 还会弹出安装窗口。
+
+    -I 不受本机 Python 环境变量影响，-B 不往安装目录里写字节码。
+    """
+    if sys.executable and ROOT / "python" in Path(sys.executable).resolve().parents:
+        return [sys.executable, "-IB"]
+    return ["python3"]
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,7 @@ class Settings:
     rotations: Optional[Path] = None
     max_upload_mb: int = 100
     quote_ttl_days: int = 7
+    exit_on_stdin_close: bool = False
 
 
 def default_data_dir(env: Mapping[str, str] = os.environ, platform: str = sys.platform) -> Path:
@@ -76,6 +88,7 @@ def load(argv: Optional[Sequence[str]] = None, env: Mapping[str, str] = os.envir
     p.add_argument("--rotations", help="器件旋转修正表 JSON（JLC_ADAPTER_ROTATIONS）")
     p.add_argument("--max-upload-mb", help="单次上传上限 MB（默认 100；JLC_ADAPTER_MAX_UPLOAD_MB）")
     p.add_argument("--quote-ttl-days", help="未确认的报价多少天后过期（默认 7；JLC_ADAPTER_QUOTE_TTL_DAYS）")
+    p.add_argument("--exit-on-stdin-close", action="store_true", help="标准输入关闭时退出。hub 用它拉起服务，hub 无论怎样结束，服务都会跟着退出")
     a = p.parse_args(argv)
 
     def pick(name: str, default: object) -> object:
@@ -103,4 +116,5 @@ def load(argv: Optional[Sequence[str]] = None, env: Mapping[str, str] = os.envir
         rotations=Path(str(rotations)).expanduser() if rotations else None,
         max_upload_mb=_int("max-upload-mb", pick("max_upload_mb", 100), 1, 1000),
         quote_ttl_days=_int("quote-ttl-days", pick("quote_ttl_days", 7), 1, 365),
+        exit_on_stdin_close=a.exit_on_stdin_close,
     )

@@ -288,6 +288,7 @@ async fn run(a: Args) -> Result<()> {
     startup::mark("files started");
     guard::step_now("settings", || settings::open(&hub.cfg.home));
     startup::mark("settings open started");
+    guard::step_now("order-service", || settings::jlc_adapter::start(&hub.cfg.home)); // the JLC adapter beside the hub, before the orders are followed again (order::resume)
     guard::step_now("term", || term::start(hub.clone()));
     startup::mark("term started");
     // Start Enterprise before agents::Agents::start so disk-cached policy is loaded

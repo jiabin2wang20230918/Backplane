@@ -1,36 +1,50 @@
-# Hub 侧可选优化（未实施）
+# Hub 侧的改动与可选优化
 
-适配服务不改 hub 就能用。下面是让界面更贴合嘉立创流程的可选改动，**本次没有改任何 Rust 代码**，行号对应提交 `5dfe7015d`，建议的代码也没有编译过。按收益从高到低排列，彼此独立。
+## 已实施：一体安装
+
+安装后用户不用配置任何东西：hub 自动启停适配服务，默认下单地址就是它，Python 随包携带。用户能看到的行为见 `README.md`「一体安装」，这里只记改了哪里、为什么，方便跟进上游。
+
+**还没有编译，也没有打过包。** 开发机没有 Rust。合并前至少要跑 `native/host` 的测试，并在三个平台上各走一次发布流程的试运行。
+
+### 改动位置
+
+| 文件 | 改动 |
+|---|---|
+| `native/host/src/settings/jlc_adapter.rs`（新） | 全部的启停、端口判断和失败说明 |
+| `native/host/src/settings/fab.rs` | 默认地址 `DEFAULT_SERVER`；已设置的地址始终优先于环境变量；访问本机地址时不走代理；适配服务没起来时不发请求，直接给出原因 |
+| `native/host/src/settings/order.rs` | 上传前同样先确认适配服务在；备注失败时说明原因 |
+| `native/host/src/main.rs`、`restarting.rs`、`settings/mod.rs` | 各一行：启动、停止、登记模块 |
+| `native/host/src/guard.rs` | `incident_over`：问题解决后撤掉应用里的提示 |
+| `scripts/jlc-adapter.py`、`deploy/jlc-adapter-python.lock.json`（新） | 组装 `jlc-adapter/` 和随包 Python；`pin` 填写 sha256 |
+| `.github/workflows/release.yml` | 两个打包步骤各调用一次脚本，并把文件列入必检项；macOS 公证时一并提交 |
+| `scripts/dev-build.sh`、`scripts/dev-cut.sh` | 开发构建也带上；取不到 Python 时只警告 |
+| `scripts/licenses.sh`、`deploy/licenses/` | Python 的许可证 |
+| `test/update/rc-smoke.sh` | 用装好的包实际启动一次适配服务 |
+
+### 几个要留意的决定
+
+- **不用 `guard::degraded` 报告失败。** 更新后的试用期里，guard 看到新出现的 degraded 项会回滚整个更新，而端口被占不是新版本的错。这里用 `guard::incident`，只提示，不影响更新。
+- **端口固定。** 每份报价的记录里存着当时的服务地址，端口一变，旧报价就查不到了。
+- **靠标准输入判断 hub 是否还在。** hub 有多处直接 `process::exit`，也可能被强制结束，那时 `kill_on_drop` 不会执行。管道断开在三个系统上都可靠。正常退出时另外会发 SIGTERM；Windows 上还有随 hub 结束的 Job Object。
+- **端口上不是适配服务时一个字节也不发**，包括制造文件和报价 token。用 `curl` 探测：退出码 7（拒绝连接）才算空闲，只有 `/v1/health` 答出 `"service":"jlc-adapter"` 才算自己人。
+- **数据目录沿用适配服务的默认位置**，不放进 hub 目录。这样手动启动的和 hub 拉起的看到同一批报价，`price.py` 和 `fill.py` 也不用多带参数。测试用的 hub（设了 `BACKPLANE_AGENTS` 或 `BACKPLANE_ORDER_SERVER`）不会拉起适配服务，所以碰不到这里。
+- **命令里写随包 Python 的绝对路径。** 适配服务给 agent 和用户的 `price.py`、`fill.py` 命令也不能依赖系统 Python。
+
+### 私有 order server
+
+这个分支不再默认指向私有服务器 `https://2.29.106.88`。已经显式设过 `order.server` 的继续用原来的地址；以前没设过、靠默认值下单的，更新后会改用本机的适配服务。更新前做的报价仍按记录里的旧地址跟踪。
+
+## 可选优化（未实施）
+
+下面是让界面更贴合嘉立创流程的可选改动，行号对应提交 `5dfe7015d`，建议的代码没有编译过。
 
 共同要求：
 
-- 向私有 order server 下单的行为不能变。所有新行为都由服务返回的新字段或新设置触发，字段缺失时与现在完全一样。
+- 向其他 order server 下单的行为不能变。所有新行为都由服务返回的新字段触发，字段缺失时与现在完全一样。
 - hub 决定文字，GPUI 与 iOS、Android 都只画 hub 给的内容，三端要一起核对。
 - 新的界面文字要进 `i18n/en.msg`、`es.msg`、`ja.msg`，并按 `docs/i18n/README.md` 运行生成脚本。
 
-## 1. 设置里加 `order.server` 输入框
-
-**问题**：`order.server` 只能靠 RPC 或环境变量改，`ordering()` 只画了两个开关。
-
-**位置**：
-
-- `native/host/src/present/settings.rs:501` `ordering()`：在 Ordering 打开时加一行地址输入。
-- 同文件 `:2323` 的 `"hook-url"` 动作：照这个模式加一个 `"order-server"`。
-- `native/host/src/state/policy.rs:42`：精简状态保留的设置名单里有 `order.enabled`、`order.estimates`，没有 `order.server`；要确认设置页读得到它，读不到就加进去。
-
-**建议**：输入框和校验都照抄同文件 `webhook()` 的写法。
-
-```rust
-row_f("Order server", "Empty uses the default.",
-      vec![field("ordsrv", "http://127.0.0.1:8787", url)],
-      vec![btn("Save", "order-server", "", false)])
-```
-
-保存前用 `settings::fab::server_host(&raw)` 校验，空值直接存。它现在是 `pub(crate)`，够用；但 `present/` 也会被 `src/bin/screen-audit.rs` 单独编译，那里没有 `settings/fab.rs`，需要给它补上，或把这个纯函数移到 `settings/order_view.rs`。
-
-**测试**：合法地址会发 `setting.set`；`http://192.168.1.2` 这类被拒绝并标红；清空后恢复默认。
-
-## 2. 币种符号
+### 1. 币种符号
 
 **现状**：`pay_label` 以 `Buy now · ` 开头时，总价就是其后的文字，所以 ¥ 已经能正确显示。只有标签换了写法才会退回写死的 `$`（`order_view.rs:189` `total_of`）。
 
@@ -42,11 +56,11 @@ row_f("Order server", "Empty uses the default.",
 fn symbol(q: &Value) -> &'static str { match sv(&q["quote"], "currency") { "CNY" => "¥", _ => "$" } }
 ```
 
-`total_of` 加一个符号参数，由 `sum` 传入。`order.quote.<thread>` 存的是格式化后的字符串，客户端不用改。这一项是第 3 项的前提。
+`total_of` 加一个符号参数，由 `sum` 传入。`order.quote.<thread>` 存的是格式化后的字符串，客户端不用改。这一项是第 2 项的前提。
 
 **测试**：`Buy now · ¥5.00`、无标签加 `CNY`、无标签无币种（仍是 `$9`）各一条；现有的 `total_of` 断言保持通过。
 
-## 3. “Buy now”改为“去嘉立创下单”
+### 2. “Buy now”改为“去嘉立创下单”
 
 **问题**：现有文案说的是在 Backplane 付款，而这里只是打开核对页。
 
@@ -70,28 +84,11 @@ fn symbol(q: &Value) -> &'static str { match sv(&q["quote"], "currency") { "CNY"
 
 适配服务要改的只有 `live.py` 里拼 `quote` 的几行。先发布 hub，再改 `pay_label` 的前缀；反过来做，旧 hub 会把人民币总价显示成 `$`。
 
-## 4. 随 hub 自动启动适配服务
+### 3. 设置里加 `order.server` 输入框
 
-**目标**：新增设置 `order.local`（`off` / `cn` / `intl`，默认 `off`），打开后由 hub 启动和停止适配服务。
+一体安装后普通用户用不到，只对要换服务器的人有用。
 
-**位置**：
-
-- 新文件 `native/host/src/settings/jlc_adapter.rs`，在 `settings/mod.rs` 登记。
-- `native/host/src/main.rs:303` 附近，必须排在 `settings::order::resume` 之前，否则恢复轮询的头几次请求会落空。`poll` 和 `watch` 都能容忍连不上，所以不必等它就绪。
-- `native/host/src/settings/fab.rs:182` `server_of`：`order.local` 打开时用托管进程的地址。更简单的做法是打开时把 `order.server` 一并写好，这样 `server_of` 不用改。
-
-**建议**：
-
-- 进程一律经 `proc::tokio_cmd(proc::Kind::Local, …)`（`native/host/crates/bp-plat/src/proc.rs:212`），源码扫描测试会拦下其他写法；设 `kill_on_drop(true)`，只结束自己启动的那个 PID。
-- 数据目录用 `--data-dir <hub home>/jlc-adapter`，跟 hub 的 home 走，测试 hub 就不会碰到真实数据。
-- 端口固定为一个设置值，不要每次随机：每份报价的记录里存着当时的服务地址，端口一变，旧报价就查不到了。端口被占时先查 `/v1/health` 的 `service` 是否为 `jlc-adapter`，是手动启动的就直接复用，否则报错，不要换端口。
-- 异常退出时按 1、5、30 秒退避重启，连续失败 5 次后停下，并在设置页显示原因。
-- `copy::on()`（日志副本）、安全模式和带 `BACKPLANE_AGENTS` 的测试 hub 都不启动。
-- 找 Python：macOS、Linux 用 `python3`，Windows 用 `py -3`，要求 3.9 以上。macOS 没装命令行工具时，`/usr/bin/python3` 会弹出安装窗口，应先判断再运行。找不到时在设置页提示，不要静默失败。
-- 发布包目前不含 `jlc-adapter/`。要么把目录加进安装包，要么用 PyInstaller 打成单文件（要处理 macOS 签名和公证）。建议先只支持源码目录，打包单独评估。
-
-**测试**：用一个假的 Python 脚本代替真实服务，覆盖启动、崩溃重启、hub 退出后无遗留进程、副本模式不启动。
-
-## 建议顺序
-
-先做第 1 项，它改动最小，也解决了眼下配置最不方便的地方。第 2、3 项一起做并一起发布。第 4 项等流程用真实订单跑顺之后再做。
+- `native/host/src/present/settings.rs:501` `ordering()`：在 Ordering 打开时加一行地址输入，写法照抄同文件的 `webhook()`；`:2323` 的 `"hook-url"` 动作旁加一个 `"order-server"`。
+- `native/host/src/state/policy.rs:42`：精简状态保留的设置名单里没有 `order.server`，要确认设置页读得到它。
+- 保存前用 `settings::fab::server_host(&raw)` 校验，空值直接存。`present/` 也会被 `src/bin/screen-audit.rs` 单独编译，那里没有 `settings/fab.rs`，要把这个纯函数移到 `settings/order_view.rs`。
+- 测试：合法地址会发 `setting.set`；`http://192.168.1.2` 这类被拒绝并标红；清空后恢复默认。

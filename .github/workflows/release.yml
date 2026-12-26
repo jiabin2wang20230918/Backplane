@@ -11,7 +11,7 @@ on:
       tag: { type: string, required: true }
       nightly: { type: boolean, default: false }
       platforms:
-        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), linux-x64, or windows-x64"
         type: string
         default: all
   workflow_dispatch:
@@ -30,13 +30,14 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), linux-x64, or windows-x64"
         type: choice
         default: all
         options:
           - all
           - linux
           - linux-x64
+          - windows-x64
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -59,7 +60,7 @@ jobs:
       matrix:
         # the oldest runner images, so the archives run on older glibc (22.04: glibc 2.35).
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'windows-x64' && '[{"target":"windows-x64","os":"windows-latest"}]' || inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: build ${{ matrix.target }}
     # a nightly may build on faster machines, named by repo variables (unset: GitHub's): NIGHTLY_LINUX_RUNNER (Boat CI: boat), NIGHTLY_MAC_RUNNER (the Mac mini's
     # self-hosted runner label), NIGHTLY_WIN_RUNNER; a RELEASE_* variable below, when set, comes first.
@@ -363,12 +364,15 @@ jobs:
           esac
           cp -r assets $d/assets
           scripts/build-kistack.sh $d/kistack   # KiStack's skills beside the hub (deploy/kistack.lock; agents/host.rs looks in <exe dir>/kistack)
+          # the JLC order adapter and its own pinned Python (deploy/jlc-adapter-python.lock.json), run here once; the hub starts it (settings/jlc_adapter.rs).
+          # On macOS it signs that Python too when MACOS_SIGN_IDENTITY is set. A target with no pinned sha256 fails the job
+          python3 scripts/jlc-adapter.py build $d/jlc-adapter --target ${{ matrix.target }}
           # the client's generated assets (assets/GENERATED.md): without them it draws no icons and no cats
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
           git rev-parse HEAD > $d/COMMIT
           scripts/licenses.sh $d ${{ matrix.target }} build/licenses/rust   # licenses/: every third-party notice (deploy/licenses/README.md)
           # everything a dev cut has (scripts/dev-build.sh), or the job fails: a release must not lose a feature a dev cut showed working
-          need="backplane-hub backplane-gpui backplane backplane-voice silero_vad.onnx backplane-browser backplane-step2glb COMMIT assets/icons.json assets/cat-rigs kistack/REVISION"
+          need="backplane-hub backplane-gpui backplane backplane-voice silero_vad.onnx backplane-browser backplane-step2glb COMMIT assets/icons.json assets/cat-rigs kistack/REVISION jlc-adapter/run.py jlc-adapter/python/bin/python3 licenses/python/PSF-LICENSE.txt"
           need="$need licenses/fonts/strokefont-cjk/strokefont_cjk.LICENSE licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt"
           case "${{ matrix.target }}" in linux-*) need="$need libcef.so icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html licenses/fonts/noto-sans-cjk-jp/OFL.txt"
             # the Japanese font compiled into the Linux client (art.rs CJK_FACES): a machine with no CJK font draws Japanese with it
@@ -402,7 +406,7 @@ jobs:
               printf '%s' "$NOTARY_KEY_P8_B64" | base64 -d > "$notary_key"
               rm -rf "$notary_stage" "$notary_zip"
               mkdir -p "$notary_stage"
-              cp -R "$d/Backplane.app" "$d/Chromium Embedded Framework.framework" "$notary_stage/"
+              cp -R "$d/Backplane.app" "$d/Chromium Embedded Framework.framework" "$d/jlc-adapter" "$notary_stage/"
               for h in "$d"/Backplane\ Helper*.app; do [ -d "$h" ] && cp -R "$h" "$notary_stage/"; done
               for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
                 cp "$d/$bin" "$notary_stage/"
@@ -458,10 +462,11 @@ jobs:
           cp dist/backplane-step2glb.exe $d/   # the STEP mesher, native (built above)
           cp -r assets $d/assets
           scripts/build-kistack.sh $d/kistack
+          python3 scripts/jlc-adapter.py build $d/jlc-adapter --target ${{ matrix.target }}   # the JLC order adapter and its own pinned Python, as on the other platforms
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
           git rev-parse HEAD > $d/COMMIT
           scripts/licenses.sh $d ${{ matrix.target }} build/licenses/rust   # licenses/: every third-party notice (deploy/licenses/README.md)
-          for f in backplane-hub.exe backplane-gpui.exe backplane.exe bp-sh.exe backplane-voice.exe silero_vad.onnx backplane-browser.exe backplane-step2glb.exe COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
+          for f in backplane-hub.exe backplane-gpui.exe backplane.exe bp-sh.exe backplane-voice.exe silero_vad.onnx backplane-browser.exe backplane-step2glb.exe COMMIT assets/icons.json assets/cat-rigs kistack/REVISION jlc-adapter/run.py jlc-adapter/python/python.exe licenses/python/PSF-LICENSE.txt \
                    licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done
@@ -771,7 +776,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'windows-x64' && '[{"target":"windows-x64","os":"windows-latest"}]' || inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: smoke ${{ matrix.target }}
     # the smoke draws the client, so it runs only where a session is ours to use: RELEASE_MAC_SMOKE_RUNNER and RELEASE_WIN_SMOKE_RUNNER (bp-win's
     # bp-win-nightly), never the build runners (bp-winbuild has no desktop; the Mac mini's screen is the person's). Unset, GitHub's images.

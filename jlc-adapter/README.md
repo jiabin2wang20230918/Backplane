@@ -1,27 +1,86 @@
 # jlc-adapter：本地嘉立创 / JLCPCB 下单适配服务
 
-Backplane 的 Buy it 原本把制造文件发给一个私有的 order server。这个目录是它的本地替代：在本机回环地址上实现 hub 期望的同一套 HTTP 契约，把 kicad-cli 导出的文件转成嘉立创能直接收的 Gerber zip、BOM 和 CPL，保存从嘉立创页面读到的实时价，并打开一个本地核对页。
+Backplane 的 Buy it 把制造文件发给一个 order server。这个目录就是这个分支默认的 order server：在本机回环地址上实现 hub 期望的 HTTP 契约，把 kicad-cli 导出的文件转成嘉立创能直接收的 Gerber zip、BOM 和 CPL，保存从嘉立创页面读到的实时价，并打开一个本地核对页。
 
 **分工：我们上传文件、填写表单，你核对、提交和付款。** 上传和填单由单独的命令 `fill.py` 完成，要你在终端里亲自运行并确认，见「上传和填单」。它停在提交订单之前，从不付款。适配服务本身从不访问外网。
 
 **价格：由 Codex 或 Claude Code 用 browser-use 从嘉立创页面读取后写回。** 没有本地价格表；没有写回就不显示金额，见「实时报价」。
 
-只用 Python 3 标准库，目标版本 3.9 及以上。自动上传填单另外需要本机装有 Chrome、Chromium 或 Edge；没有时服务照常运行，也能生成计划。
+只用 Python 3 标准库，目标版本 3.9 及以上；安装包自带 Python，用户不用另装。自动上传填单另外需要本机装有 Chrome、Chromium 或 Edge；没有时服务照常运行，也能生成计划。
 
-## 启动
+## 一体安装
 
-在仓库根目录：
+**装好 Backplane 就能用。** 不用另外启动适配服务，不用装 Python，不用设 `order.server` 或 `BACKPLANE_ORDER_SERVER`，也不用选站点。默认是国内站，地址是 `http://127.0.0.1:8787`。更新 Backplane 时，适配服务和它的 Python 一起更新。
+
+### 启动和退出
+
+1. hub 启动，先看 8787 端口上有什么。
+2. 端口空着，就用随包的 Python 拉起适配服务，等它答应 `/v1/health`，然后才继续跟踪以前的订单。
+3. 适配服务中途退出时，hub 按 1、5、30、60 秒的间隔重新拉起。
+4. hub 退出时停掉自己拉起的那个进程。hub 崩溃或被强制结束时，它和适配服务之间的管道会断开，适配服务也随之退出。
+
+| 8787 上是什么 | hub 怎么做 |
+|---|---|
+| 没有程序 | 拉起自己的一份 |
+| 已经是适配服务（手动启动的，或另一个 hub 拉起的） | 直接用，不再起一份，退出时也不停它。它消失后，hub 拉起自己的 |
+| 别的程序 | 不动对方，也不换端口，不向它发送任何内容。每 30 秒再看一次，端口空出来就自动启动 |
+
+适配服务没有起来时，可以从三处看到：应用里的提示 “Order service is not running: …”；下单和估价返回的原因；hub 日志里含 “order service” 的行（不分大小写）。适配服务自己的输出在 hub 目录的 `jlc-adapter.log`，每次启动会重写。
+
+日志副本（`BACKPLANE_COPY=1`）、安全模式、测试用的 hub，以及用 `BACKPLANE_ORDER_SERVER` 换掉默认地址的 hub，都不拉起适配服务。
+
+### 文件在哪里
+
+发布包里，适配服务与 hub 在同一个版本目录：
+
+| 系统 | 版本目录 | 随包 Python |
+|---|---|---|
+| macOS（Apple 芯片） | `~/.local/share/backplane/builds/<版本>/` | `jlc-adapter/python/bin/python3` |
+| Linux（x64、arm64） | 同上 | `jlc-adapter/python/bin/python3` |
+| Windows x64 | `%LOCALAPPDATA%\Backplane\builds\<版本>\` | `jlc-adapter\python\python.exe` |
+
+hub 只按自己所在的目录拼出上面的完整路径，**从不按名字在 PATH 里找 Python**，所以碰不到 macOS 上会弹安装窗口的 `/usr/bin/python3`。随包 Python 不存在时，适配服务不启动并写明原因，不会退回系统 Python。它带 `-I` 运行，不受本机 Python 设置影响。
+
+核对页和报价里给出的 `price.py`、`fill.py` 命令，已经写好随包 Python 的绝对路径，照抄即可。本文其他地方写的 `python3 jlc-adapter/…` 是在仓库里运行的写法。
+
+### 想改默认行为时
+
+都不是安装步骤。
+
+- **换成别的服务**：设置 `order.server`。已经设过的地址继续有效，优先于默认地址和环境变量。
+- **国际站**：让 hub 带着环境变量 `JLC_ADAPTER_SITE=intl` 启动。下面表格里的其他环境变量也会传给适配服务，但端口固定为 8787。
+- **自己运行一份**：先在 8787 上手动启动，hub 会直接复用。
+
+### 打包
+
+发布流程在每个平台上运行：
+
+```sh
+python3 scripts/jlc-adapter.py build <包目录>/jlc-adapter --target darwin-arm64
+```
+
+它复制这个目录（不含测试），再放入 [python-build-standalone](https://github.com/astral-sh/python-build-standalone) 的 CPython。版本和各平台的 sha256 固定在 `deploy/jlc-adapter-python.lock.json`，对不上就停。pip、Tk、测试等用不到的部分不带；归档里的链接也不带，因为更新器拒收含链接的包。目标平台就是本机时，会实际启动一次。
+
+**`deploy/jlc-adapter-python.lock.json` 里的 sha256 还是空的，填好之前打包会失败。** 在能联网的机器上运行一次，检查后提交这个文件：
+
+```sh
+python3 scripts/jlc-adapter.py pin    # 换版本时加 --release <发布日期> --python <版本>
+```
+
+## 手动运行
+
+开发时，或想自己指定参数时用。在仓库根目录：
 
 ```sh
 # macOS / Linux：国内站（¥）
-python3 jlc-adapter/run.py --site cn
+python3 jlc-adapter/run.py
 # 国际站（$）
 python3 jlc-adapter/run.py --site intl
 ```
 
 ```powershell
 # Windows
-py -3 jlc-adapter\run.py --site cn
+py -3 jlc-adapter\run.py
 ```
 
 默认监听 `http://127.0.0.1:8787`，前台运行，Ctrl-C 退出。启动后检查：
@@ -41,36 +100,31 @@ curl http://127.0.0.1:8787/v1/health
 | `--rotations` | `JLC_ADAPTER_ROTATIONS` | 空 | 器件旋转修正表 |
 | `--max-upload-mb` | `JLC_ADAPTER_MAX_UPLOAD_MB` | `100` | |
 | `--quote-ttl-days` | `JLC_ADAPTER_QUOTE_TTL_DAYS` | `7` | 未确认的报价多少天后过期 |
+| `--exit-on-stdin-close` | 无 | 关 | 标准输入关闭时退出，供 hub 使用 |
 
 命令行参数优先于环境变量。
 
-## 接到 Backplane
+## 在 Backplane 里下单
 
-要改的设置是 `order.server`，值为 `http://127.0.0.1:8787`（hub 允许回环地址用 http，其他地址必须 https）。**目前设置界面里没有这一项**：Settings → Ordering 只有 Ordering 和 Price estimates 两个开关。可以用下面任一种方式。
+1. Ordering 默认是打开的，关过的话在 Settings → Ordering 里打开。Price estimates 可以不开：这里没有上传前的估价，打开后只会显示 “estimate incomplete” 和原因。
+2. 项目里按 Buy it。发送文件前的确认卡会写着 “Backplane's quote service (127.0.0.1:8787)”，也就是本机的适配服务。
+3. 文件整理好后，订单卡先显示 “Can't be priced right now — ask again later”，这时还没有金额。不用按 Re-quote，让 Codex 或 Claude Code 按「实时报价」读取价格并写回。
+4. 写回后约一分钟，订单卡出现 Buy now · ¥X，它会打开本地核对页。
 
-**方式一：写入设置（推荐，重启后仍有效）。** hub 运行时，用仓库自带的脚本发一次 `setting.set`，需要 bun，或自带 WebSocket 的较新 Node：
+切换站点要重启适配服务，已有的报价保留它原来的站点。hub 会缓存估价（10 分钟内直接用，24 小时内先显示旧值再刷新），所以从旧版本升级后，可能短时间还显示以前的规则价。
+
+**改 `order.server`。** 设置界面里没有这一项。hub 运行时，用仓库自带的脚本发一次 `setting.set`，需要 bun，或自带 WebSocket 的较新 Node。值必须是 https 地址，或本机的 http 地址；设为 `""` 就恢复默认：
 
 ```sh
 # macOS 默认安装的 hub 目录；Linux 是 ~/.backplane/hub，Windows 是 %USERPROFILE%\AppData\Roaming\Backplane\hub
 HUB="$HOME/Library/Application Support/Backplane/hub"
 cat "$HUB/hub.lock"        # 内容为 "<pid> <端口> flock"，中间那个数是端口
-node scripts/hub-rpc.mjs "$HUB/token" ws://127.0.0.1:<端口> setting.set '{"key":"order.server","value":"http://127.0.0.1:8787"}'
+node scripts/hub-rpc.mjs "$HUB/token" ws://127.0.0.1:<端口> setting.set '{"key":"order.server","value":"https://order.example.com"}'
 ```
 
-把 `value` 设为 `""` 就恢复默认服务器。
+环境变量 `BACKPLANE_ORDER_SERVER` 只替换默认地址，`order.server` 有值时以设置为准。
 
-**方式二：环境变量。** 启动 hub 之前设置 `BACKPLANE_ORDER_SERVER=http://127.0.0.1:8787`。它只替换默认地址，如果 `order.server` 已经有值，以设置为准。
-
-接好之后：
-
-1. 在 Settings → Ordering 打开 Ordering。Price estimates 可以不开：这里没有上传前的估价，打开后只会显示 “estimate incomplete” 和原因。
-2. 项目里按 Buy it。发送文件前的确认卡会写着 “127.0.0.1:8787, NOT Backplane's built-in server”，这是 hub 对任何自设地址的固定提示。
-3. 文件整理好后，订单卡先显示 “Can't be priced right now — ask again later”，这时还没有金额。不用按 Re-quote，让 Codex 或 Claude Code 按「实时报价」读取价格并写回。
-4. 写回后约一分钟，订单卡出现 Buy now · ¥X，它会打开本地核对页。
-
-切换站点要重启适配服务，已有的报价保留它原来的站点。两个站点都要用时，开两个端口更清楚。hub 会缓存估价（10 分钟内直接用，24 小时内先显示旧值再刷新），所以从旧版本升级后，可能短时间还显示以前的规则价。
-
-**从手机或其他电脑打开核对页**：链接是 `order.server` 拼出来的，`127.0.0.1` 只在本机有效。需要时保持回环监听，用 `tailscale serve --bg --https=<空闲端口> http://127.0.0.1:8787` 转发，把 `order.server` 设为对应的 `https://` 地址，并用 `--allow-host <机器名>.<tailnet>.ts.net` 启动适配服务。
+**从手机或其他电脑打开核对页**：链接是 `order.server` 拼出来的，`127.0.0.1` 只在本机有效。需要时保持回环监听，用 `tailscale serve --bg --https=<空闲端口> http://127.0.0.1:8787` 转发，把 `order.server` 设为对应的 `https://` 地址，并让 hub 带着环境变量 `JLC_ADAPTER_ALLOW_HOSTS=<机器名>.<tailnet>.ts.net` 启动。
 
 ## 核对页
 
@@ -280,7 +334,7 @@ python3 jlc-adapter/price.py fail <报价编号> --reason "需要登录"  # 没�
 ### 与任务描述或文档不同的地方
 
 - `docs/order.md` 提到的 `GET /v1/catalog` 在 hub 里没有调用方，私有实现的返回格式也不在仓库里；这里的格式是自定的。
-- 描述说在 Backplane 设置里配置 `order.server`，实际界面没有入口，见上文。
+- 设置界面没有 `order.server` 的入口，一体安装后也用不到，见上文。
 - 状态除了 received、analysing、ready、failed，hub 还认 `expired` 和 `quoted`，这里也用到了。
 - `409` 时 hub 固定显示“this quote is already paid”，不用服务返回的说明。实际原因可能只是你已在核对页确认，撤销确认就能再改。
 - hub 对 `ddp:false` 的说明是“快递会联系你交关税”，这对国内寄国内不成立，所以国内站且收货地为 CN 时返回 `true`，其余都是 `false`。
@@ -355,6 +409,8 @@ python3 -m unittest discover -s jlc-adapter -v
 - 国内站每次都会弹公告和新手引导，因为浏览器配置是全新的，要自己关掉。
 - 计划只知道报价里的内容，不读工程里的说明文件。“某些位号不装”“备注必须写进订单”这类要求，要先体现在 BOM / CPL 或制造备注里。
 - 还没有用真实的 hub 走过一遍；真实的 kicad-cli 导出只在本机转换和生成过计划。
+- **一体安装还没有实测。** hub 的 Rust 改动没有编译过，三个平台都没有打过包，随包 Python 的归档结构是按已知布局写的，要等 `pin` 跑过才算核对。相关测试（`tests/test_bundle.py`）写好后还没有运行。
+- 随包 Python 里还有 OpenSSL、libffi 等库，发布包只带了 CPython 的许可证全文和指向上游的说明。正式发布前应补齐这些库的许可证文本。
 - 测试只在 macOS（Apple Silicon）上用 Python 3.14 和 3.9 跑过，Linux 和 Windows 没有实测。
 - `hub-rpc.mjs` 写入设置的命令来自阅读源码，没有对真实 hub 执行过。
 - 嘉立创没有公开完整的 Gerber 文件名识别规则，这里用的是通行的 Protel 扩展名，上传后请看网站的预览。
