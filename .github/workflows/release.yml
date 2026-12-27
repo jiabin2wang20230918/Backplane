@@ -697,9 +697,13 @@ jobs:
           # 0.14's updater (src/server/update.bend, v0.14.1) takes the first asset ending in <platform>.tar.gz (linux-x64: linux-x64-cef.tar.gz), checks it
           # against SHA256SUMS and runs backplane-<platform>/install-release.sh from it: deploy/compat/ lays 0.15 out and hands over to the guard (docs/deploy.md)
           set -e
-          native=$(ls backplane-$TAG-*-native.tar.gz)
-          for plat in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
-            case "$native" in *"$plat.tar.gz"*) echo "::error::a -native archive ends in 0.14's suffix $plat.tar.gz"; exit 1;; esac
+          shopt -s nullglob
+          # a run of windows-x64 alone has no -native.tar.gz: an unmatched glob then expands to nothing instead of failing ls
+          native=(backplane-$TAG-*-native.tar.gz)
+          for f in "${native[@]}"; do
+            for plat in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+              case "$f" in *"$plat.tar.gz"*) echo "::error::a -native archive ends in 0.14's suffix $plat.tar.gz"; exit 1;; esac
+            done
           done
           for t in linux-x64 linux-arm64 darwin-arm64; do
             n=backplane-$TAG-$t-native.tar.gz; [ -f "$n" ] || continue
@@ -709,7 +713,6 @@ jobs:
             out=backplane-$TAG-$t.tar.gz; [ $t != linux-x64 ] || out=backplane-$TAG-linux-x64-cef.tar.gz
             tar -C compat -czf "$out" backplane-$t
           done
-          shopt -s nullglob
           files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip)
           for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
           sha256sum "${files[@]}" install.sh | sort -k2 > SHA256SUMS
