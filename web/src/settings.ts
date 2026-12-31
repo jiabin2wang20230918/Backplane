@@ -897,7 +897,7 @@ export class SettingsModal {
       ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
       si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
-      si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
+      si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,chinese,简体中文,language,font size,scale"),
       si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
       si("accounts", accountsTitle, generalLbl, noProvider ? trs(noProvider.head) : "Provider connections", "Connect Claude, Codex, Antigravity, or Google accounts.", "accounts-providers", "accounts,api key,token,secret,credentials,claude,codex,antigravity,grok,openai,signin,providers"),
       si("accounts", accountsTitle, generalLbl, "Default per-task budget (USD)", "Autonomous turns pause here.", "accounts-budget", "budget,spend,limit,cost,cap,max cost,task budget,money,dollars,tokens,unlimited"),
@@ -1338,6 +1338,7 @@ export class SettingsModal {
           { value: "auto", label: t("settings.lang.auto", "Automatic") },
           { value: "en", label: t("settings.lang.en", "English") },
           { value: "es", label: t("settings.lang.es", "Español") },
+          { value: "zh", label: t("settings.lang.zh", "简体中文") },
           { value: "ja", label: t("settings.lang.ja", "日本語") },
         ],
         localePref,

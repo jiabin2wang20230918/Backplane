@@ -20,7 +20,7 @@ import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
-import { onLocaleChange, setLocale, t, trs } from "./i18n";
+import { detectLocale, onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { sendMessage as dispatchSendMessage, type SendImageAttachment, type SendVideoAttachment } from "./send-message";
@@ -199,12 +199,14 @@ function applyHubTheme(theme: string | undefined): void {
 function applyEffectiveLocale(): void {
   if (localePref !== "auto") {
     setLocale(localePref);
-  } else if (hubLocale) {
-    setLocale(hubLocale);
-  } else if (typeof navigator !== "undefined" && navigator.language) {
-    if (!setLocale(navigator.language)) setLocale("en");
+  } else if (hubLocale && setLocale(hubLocale)) {
+    // The hub's hello locale is its explicit UI language choice.
+  } else {
+    setLocale(detectLocale());
   }
 }
+
+window.addEventListener("languagechange", applyEffectiveLocale);
 
 function makeClientId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

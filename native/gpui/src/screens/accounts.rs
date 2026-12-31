@@ -4,7 +4,7 @@
 //! The sign-in code Claude shows is typed in a field here and goes straight to that attempt (`respond`); it is never a draft, a `bfield` or a log line.
 use super::composer::{Composer, ComposerEvent};
 use super::settings::Secret;
-use crate::{hub::Command, i18n::{is_ja, t, tf, trs}, string, theme, Backplane};
+use crate::{hub::Command, i18n::{active_lang, Lang, t, tf, trs}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -314,7 +314,7 @@ pub fn moved_text(v: &Value) -> String {
     if running > 0 { parts.push(tf("gpui.acct.moved.running", &[("n", running.into())])) }
     if failed > 0 { parts.push(tf("gpui.acct.moved.failed", &[("n", failed.into())])) }
     // Japanese sentences follow one another with no space
-    parts.join(if is_ja() { "" } else { " " })
+    parts.join(if matches!(active_lang(), Lang::Ja | Lang::Zh) { "" } else { " " })
 }
 fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if !wants_poll(&this.screens.acct.snap) || this.screens.acct.polling { return }

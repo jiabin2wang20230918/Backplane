@@ -53,6 +53,7 @@ function previewValue(v: unknown): string {
 
 function browserReadOnlyHint(locale = getLocale()): string {
   if (locale === "ja") return "この競合はコンピューターまたはスマートフォンの Backplane で解決できます。";
+  if (locale === "zh") return `请在电脑或手机上解决此冲突。`;
   if (locale === "es") return "Resuelve este conflicto en tu computadora o teléfono.";
   return "Resolve this on your computer or phone.";
 }

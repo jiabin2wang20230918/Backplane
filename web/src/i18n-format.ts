@@ -1,19 +1,19 @@
-// Pure literal placeholder interpolation + minimal ICU plural support for i18n messages.
+// Pure literal placeholder interpolation + minimal ICU plural/select support for i18n messages.
 // Single-pass regex + function replacer guarantees:
 // 1. Replacement values containing `$&`, `$$`, `` $` ``, or `$'` are inserted verbatim.
 // 2. A placeholder token inside one variable's value is never substituted by another variable.
-function resolvePlurals(template: string, vars: Record<string, string | number>): string {
+function resolveBranches(template: string, vars: Record<string, string | number>): string {
   let out = "";
   let i = 0;
   while (i < template.length) {
     const start = template.indexOf("{", i);
     if (start < 0) { out += template.slice(i); break; }
     out += template.slice(i, start);
-    const m = /^\{([a-zA-Z0-9_.-]+),\s*plural,\s*/.exec(template.slice(start));
+    const m = /^\{([a-zA-Z0-9_.-]+),\s*(plural|select),\s*/.exec(template.slice(start));
     if (!m) { out += "{"; i = start + 1; continue; }
     const varName = m[1];
     let p = start + m[0].length;
-    const branches: Record<string, string> = {};
+    const branches: Record<string, string> = Object.create(null);
     while (p < template.length && template[p] !== "}") {
       while (p < template.length && /\s/.test(template[p])) p++;
       if (template[p] === "}") break;
@@ -35,6 +35,11 @@ function resolvePlurals(template: string, vars: Record<string, string | number>)
     }
     if (template[p] === "}") p++;
     const rawVal = vars[varName];
+    if (m[2] === "select") {
+      out += branches[String(rawVal)] ?? branches.other ?? "";
+      i = p;
+      continue;
+    }
     const num = typeof rawVal === "number" ? rawVal : Number(rawVal ?? 0);
     const chosen = branches[`=${num}`] ?? (num === 1 ? branches.one : undefined) ?? branches.other ?? "";
     out += chosen.replace(/#/g, String(num));
@@ -45,8 +50,8 @@ function resolvePlurals(template: string, vars: Record<string, string | number>)
 
 export function interpolate(template: string, vars?: Record<string, string | number>): string {
   if (!vars) return template;
-  const expanded = template.includes(", plural,") ? resolvePlurals(template, vars) : template;
-  return expanded.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (match, key: string) =>
+  const expanded = /,\s*(plural|select),/.test(template) ? resolveBranches(template, vars) : template;
+  return expanded.replace(/\{([a-zA-Z0-9_.-]+)(?:,\s*number)?\}/g, (match, key: string) =>
     Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match,
   );
 }

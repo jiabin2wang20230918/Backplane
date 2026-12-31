@@ -453,7 +453,7 @@ impl Refusal {
         self.text_for("en")
     }
 
-    /// Catalog lookup from compile-time-embedded `i18n/{en,es,ja}.msg` for the session's locale (no runtime file reads, no duplicate table).
+    /// Catalog lookup from compile-time-embedded `i18n/{en,es,ja,zh}.msg` for the session's locale (no runtime file reads, no duplicate table).
     pub fn text_for(self, locale: &str) -> &'static str {
         catalog_text(self.i18n_key(), locale).unwrap_or(self.code())
     }
@@ -2309,8 +2309,10 @@ pub fn catalog_text(key: &str, locale: &str) -> Option<&'static str> {
         static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| parse_msg(include_str!("../../../../i18n/en.msg")));
         static ES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| parse_msg(include_str!("../../../../i18n/es.msg")));
         static JA: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| parse_msg(include_str!("../../../../i18n/ja.msg")));
-        let lang = locale.split(['-', '_']).next().unwrap_or("en");
-        let table = match lang {
+        static ZH: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| parse_msg(include_str!("../../../../i18n/zh.msg")));
+        let lang = locale.trim().split(['-', '_', '.', '@']).next().unwrap_or("en").to_ascii_lowercase();
+        let table = match lang.as_str() {
+            "zh" => &*ZH,
             "ja" => &*JA,
             "es" => &*ES,
             _ => &*EN,
@@ -2321,6 +2323,14 @@ pub fn catalog_text(key: &str, locale: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_catalog_locale() {
+        for tag in ["zh", "ZH_cn.UTF-8", "zh-Hans-CN", "zh-SG"] {
+            assert_eq!(Refusal::Locked.text_for(tag), "KiCad 有未关闭的对话框");
+        }
+        assert_eq!(catalog_text("common.cancel", "zho"), Some("Cancel"));
+    }
 
     const SHA_A: &str = "1111aaaa99998888777766665555444433332222";
     const SHA_B: &str = "2222bbbb88889999000011112222333344445555";

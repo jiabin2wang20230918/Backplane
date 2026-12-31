@@ -12,10 +12,23 @@ function catalog(lang: string): Record<string, string> {
   }
   return out;
 }
-const CATALOGS = { en: catalog("en"), es: catalog("es"), ja: catalog("ja") };
+const CATALOGS = { en: catalog("en"), es: catalog("es"), ja: catalog("ja"), zh: catalog("zh") };
 mock.module("virtual:i18n", () => ({ CATALOGS }));
 const { presenceBannerState, presenceVars, botMoodWord, fleetLineText, fleetMachineLines } = await import("../src/sidebar");
-const { setLocale } = await import("../src/i18n");
+const { setLocale, detectLocale, languageTag, t } = await import("../src/i18n");
+
+test("Chinese language tags and manual switching", () => {
+  for (const tag of ["zh", "ZH_cn.UTF-8", "zh-Hans", "zh-Hans-CN", "zh-SG"]) expect(languageTag(tag)).toBe("zh");
+  expect(languageTag("zho")).toBe("");
+  expect(detectLocale("en", { language: "", languages: ["zh-SG", "en"] })).toBe("zh");
+  expect(detectLocale("zh", { language: "en-US", languages: ["en-US", "zh"] })).toBe("en");
+  expect(detectLocale("zh", { language: "fr", languages: [] })).toBe("en");
+  setLocale("zh");
+  expect(t(Object.keys(CATALOGS.en).indexOf("settings.lang"))).toBe("语言");
+  expect(t("common.cancel")).toBe("取消");
+  setLocale("en");
+  expect(t("common.cancel")).toBe("Cancel");
+});
 
 describe("presence banner", () => {
   test("the fleet line (Settings, Machines) says the hub's key in the page's language, and nothing for one machine or a line with a hole", () => {
@@ -41,10 +54,10 @@ describe("presence banner", () => {
     expect(fleetMachineLines(null)).toEqual([]);
   });
 
-  test("every presence key has words in en, es and ja, and no line is left with a hole", () => {
+  test("every presence key has words in en, es, ja and zh, and no line is left with a hole", () => {
     const keys = Object.keys(CATALOGS.en).filter((k) => k.startsWith("presence."));
     expect(keys.length).toBeGreaterThan(15);
-    for (const lang of ["en", "es", "ja"] as const) {
+    for (const lang of ["en", "es", "ja", "zh"] as const) {
       for (const k of keys) {
         expect(CATALOGS[lang][k], `${lang} ${k}`).toBeTruthy();
         const holes = (s: string) => (s.match(/\{[a-z]+\}/g) || []).sort().join();

@@ -7,7 +7,7 @@ import { editorButton, openEditor } from "../editor";
 // Reveal / Open with the default app through `files.reveal` on the machine the files are on. All dynamic text is textContent.
 
 import type { ViewerHostApi } from "../app";
-import { trs } from "../i18n";
+import { getLocale, trs } from "../i18n";
 import { renderMarkdown } from "../md";
 import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
@@ -241,8 +241,13 @@ export function mountFilesExplorer(
     }
     for (const row of flat) tree.append(drawRow(row));
     tree.scrollTop = keepScroll;
-    const n = filter.trim() ? `${flat.length} match${flat.length === 1 ? "" : "es"}` : `${[...listings.values()].reduce((a, e) => a + e.length, 0)} items`;
-    sideFoot.textContent = far ? `${n} · on a linked machine` : n;
+    const count = filter.trim() ? flat.length : [...listings.values()].reduce((a, e) => a + e.length, 0);
+    if (getLocale() === "zh") {
+      sideFoot.textContent = `${count} ${filter.trim() ? "个匹配项" : "项"}${far ? " · 位于关联设备上" : ""}`;
+    } else {
+      const n = filter.trim() ? `${count} match${count === 1 ? "" : "es"}` : `${count} items`;
+      sideFoot.textContent = far ? `${n} · on a linked machine` : n;
+    }
   }
 
   function drawRow(row: { path: string; dir: boolean; depth: number; size: number; hits?: number[] }): HTMLElement {

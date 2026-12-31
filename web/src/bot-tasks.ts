@@ -129,6 +129,7 @@ export function renderPreDispatch(pd: PreDispatchView | null | undefined): HTMLE
 
 function preDispatchStatement(machine: string, project: string, locale = getLocale()): string {
   if (locale === "ja") return `${machine} で ${project} を使って実行されます。`;
+  if (locale === "zh") return `将在 ${machine} 上使用项目 ${project} 运行。`;
   if (locale === "es") return `Se ejecutará en ${machine} usando ${project}.`;
   return `Will run on ${machine} using ${project}.`;
 }
@@ -251,6 +252,7 @@ function recentTasksLabel(count: number, open: boolean): string {
   const caret = open ? "▾" : "▸";
   const loc = getLocale();
   if (loc === "ja") return `最近のタスク ${count} 件 ${caret}`;
+  if (loc === "zh") return `最近的任务（${count}）${caret}`;
   if (loc === "es") return count === 1 ? `1 tarea reciente ${caret}` : `${count} tareas recientes ${caret}`;
   return count === 1 ? `1 recent task ${caret}` : `${count} recent tasks ${caret}`;
 }

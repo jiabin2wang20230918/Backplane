@@ -28,7 +28,7 @@ pub const KEYS: [&str; 8] = ["enter", "ctrl-enter", "escape", "ctrl-b", "ctrl-k"
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Local {
-    /// The interface language: "auto" (the system's), "en", "ja" or "es" (`i18n::CHOICES`).
+    /// The interface language: "auto" (the system's), "en", "ja", "es" or "zh" (`i18n::CHOICES`).
     pub lang: String,
     /// Per-machine, per-project overrides. Hiding a model never touches the design.
     pub mech_shelf: BTreeMap<String, BTreeMap<String,bool>>,
@@ -90,7 +90,7 @@ impl Local {
         l
     }
     /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
-    pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
+    pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); #[cfg(not(test))] crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
     /// Written beside and renamed; a failure is said once on stderr and changes nothing else.
     pub fn save(&self) { if let Some(p) = path() { self.save_to(&p) } }
     pub fn save_to(&self, p: &std::path::Path) {

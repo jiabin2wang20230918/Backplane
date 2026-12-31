@@ -13,6 +13,7 @@ settings.lang.auto = 自動
 settings.lang.en = English
 settings.lang.ja = 日本語
 settings.lang.es = Español
+settings.lang.zh = 中国語（簡体字）
 
 settings.agent.lang = エージェントも選択した言語で応答
 settings.lang.on = オン
@@ -7262,3 +7263,7 @@ settings.row.local.handler = ローカルハンドラーには、このコンピ
 settings.row.managed.app = デスクトップまたはスマートフォンのアプリで管理します。
 settings.row.fleet.scope = このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。
 web.media.copy.unsupported = このブラウザではこの種類のファイルをコピーできません。
+gpui.order.service.down = 注文サービスが停止しています
+gpui.order.service.unavailable = 再開するまで見積もりを取得できません
+gpui.order.bom.out = 在庫なし
+gpui.order.bom.low = 在庫わずか

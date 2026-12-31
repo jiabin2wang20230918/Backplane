@@ -321,7 +321,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
 
 function buildI18nBundle(keys: string[]) {
   const catalogs: Record<string, Record<string, string>> = {};
-  for (const lang of ["en", "es", "ja"]) {
+  for (const lang of ["en", "es", "ja", "zh"]) {
     const all = parseMsg(join(I18N_DIR, `${lang}.msg`));
     const filtered: Record<string, string> = {};
     for (const k of keys) {
@@ -331,22 +331,23 @@ function buildI18nBundle(keys: string[]) {
   }
   // The host checks the canonical, expanded catalogs in web_dist_fresh.rs.
   const fingerprint = sha256(`export const CATALOGS: Record<string, Record<string, string>> = ${JSON.stringify(catalogs)};\n`);
-  // Ship the key list only once. JSON null preserves missing translations
-  // separately from empty strings, so the normal locale fallback still works.
-  const translations = Object.fromEntries(Object.entries(catalogs).map(([lang, messages]) =>
-    [lang, keys.map(key => messages[key])]));
+  // Catalog entries occupy one line. Pack columns instead of repeating JSON
+  // delimiters. An empty field is missing (empty messages are invalid).
+  const names = Object.keys(catalogs.en);
+  const columns = Object.fromEntries(Object.entries(catalogs).map(([lang, messages]) =>
+    [lang, names.map(key => messages[key]).join("\n")]));
   const source = `
-    const keys = ${JSON.stringify(keys)};
+    const keys = ${JSON.stringify(names.join("\n"))}.split("\\n");
     export const CATALOGS: Record<string, Record<string, string>> = {};
-    for (const [lang, values] of Object.entries(${JSON.stringify(translations)})) {
+    for (const [lang, column] of Object.entries(${JSON.stringify(columns)})) {
       const messages: Record<string, string> = {};
-      values.forEach((value, i) => {
-        if (value !== null) messages[keys[i]] = value;
+      column.split("\\n").forEach((value, i) => {
+        if (value) messages[keys[i]] = value;
       });
       CATALOGS[lang] = messages;
     }
   `;
-  return { source, fingerprint };
+  return { source, names, fingerprint };
 }
 
 function extractBaseTokens(cssText: string): string {
@@ -412,11 +413,25 @@ async function buildInto(outDir: string): Promise<void> {
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
   // the pairing page is built apart with its own texts (below): the app does not carry them too
   const i18nKeys = collectI18nKeys(tsFiles.filter((f) => f !== join(SRC_DIR, "pair.ts")));
-  const { source: i18nSource, fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
+  const appBundle = buildI18nBundle(i18nKeys);
+  const i18nSubsetSha256 = appBundle.fingerprint;
 
-  const i18nPlugin = (source: string): Bun.BunPlugin => ({
+  const english = parseMsg(join(I18N_DIR, "en.msg"));
+  const i18nPlugin = ({ source, names }: typeof appBundle): Bun.BunPlugin => ({
     name: "backplane-i18n",
     setup(build) {
+      // Use the column index for literal calls. Omit only exact copies of the
+      // bundled English text. Dynamic and uncatalogued keys stay unchanged.
+      const indices = new Map(names.map((key, index) => [key, index]));
+      build.onLoad({ filter: /\.ts$/ }, ({ path }) => {
+        if (!path.startsWith(SRC_DIR)) return;
+        const src = readFileSync(path, "utf8");
+        if (!/import\s*\{[^}]*\bt\b[^}]*\}\s*from\s*"\.+\/i18n"/.test(src)) return;
+        const contents = src.replace(/(?<![\w.])t\(\s*"([\w.-]+)"\s*,\s*"([^"\\\n]*)"\s*([,)])/g,
+          (all, key, fallback, end) => indices.has(key) && english[key] === fallback
+            ? "t(" + indices.get(key) + (end === ")" ? ")" : ",undefined,") : all);
+        return { contents, loader: "ts" };
+      });
       build.onResolve({ filter: /^virtual:i18n$/ }, () => ({
         path: "virtual:i18n",
         namespace: "bp-i18n",
@@ -508,8 +523,8 @@ async function buildInto(outDir: string): Promise<void> {
   // Build it separately so it doesn't ship a second copy of the app's catalogs.
   const pair = join(SRC_DIR, "pair.ts");
   for (const [entries, catalog] of [
-    [entrypoints, i18nSource],
-    [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
+    [entrypoints, appBundle],
+    [[pair], buildI18nBundle(literalI18nKeys([pair]))],
   ] as const) {
     const res = await Bun.build({
       entrypoints: [...entries],

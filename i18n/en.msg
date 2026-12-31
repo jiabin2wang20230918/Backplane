@@ -13,6 +13,7 @@ settings.lang.auto = Automatic
 settings.lang.en = English
 settings.lang.ja = 日本語
 settings.lang.es = Español
+settings.lang.zh = 简体中文
 
 settings.agent.lang = Agents reply in my language
 settings.lang.on = On
@@ -7239,3 +7240,7 @@ settings.row.local.handler = A local handler needs the same path on this compute
 settings.row.managed.app = Managed in the desktop or phone app.
 settings.row.fleet.scope = Backplane and agent CLIs, on this computer and paired machines.
 web.media.copy.unsupported = This browser cannot copy this file type.
+gpui.order.service.down = Order service is not running
+gpui.order.service.unavailable = Buy it gets no quotes until it does
+gpui.order.bom.out = out of stock
+gpui.order.bom.low = low stock

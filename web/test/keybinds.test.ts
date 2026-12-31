@@ -42,7 +42,7 @@ test("literal minus and Mac editor shortcuts stay in editor syntax", () => {
   expect(editorChord("-")).toBe("-");
   expect(
     matchesKey(
-      { ctrlKey: true, key: "-" } as KeyboardEvent,
+      { ...(typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }), key: "-" } as KeyboardEvent,
       "zoom-out",
       "secondary--",
     ),

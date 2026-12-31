@@ -1,4 +1,4 @@
-// i18n helper backed by build-time filtered catalogs from i18n/{en,es,ja}.msg.
+// i18n helper backed by build-time filtered catalogs from i18n/{en,es,ja,zh}.msg.
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore virtual module injected by web/build.ts
 import { CATALOGS } from "virtual:i18n";
@@ -15,11 +15,16 @@ for (const [k, v] of Object.entries(CATALOGS.en || {})) {
   }
 }
 
-function detectLocale(): string {
-  const nav = (typeof navigator !== "undefined" && navigator.language) ? navigator.language.toLowerCase() : "en";
-  if (nav.startsWith("ja")) return "ja";
-  if (nav.startsWith("es")) return "es";
-  return "en";
+export function languageTag(tag: string): string {
+  const base = tag.trim().toLowerCase().split(/[-_.@]/, 1)[0];
+  return ["en", "ja", "es", "zh"].includes(base) ? base : "";
+}
+
+export function detectLocale(
+  fallback = "en",
+  nav: Pick<Navigator, "language" | "languages"> | undefined = typeof navigator === "undefined" ? undefined : navigator,
+): string {
+  return languageTag(nav?.language || nav?.languages?.[0] || fallback) || "en";
 }
 
 function syncDocumentLang(): void {
@@ -37,8 +42,7 @@ export function onLocaleChange(fn: (locale: string) => void): () => void {
 
 export function setLocale(locale: string | undefined | null): boolean {
   if (!locale) return false;
-  const low = locale.toLowerCase();
-  const next = low.startsWith("ja") ? "ja" : low.startsWith("es") ? "es" : low.startsWith("en") ? "en" : "";
+  const next = languageTag(locale);
   if (!next) return false;
   const changed = next !== currentLocale;
   currentLocale = next;
@@ -53,10 +57,14 @@ export function getLocale(): string {
   return currentLocale;
 }
 
-export function t(key: string, fallback?: string, vars?: Record<string, string | number>): string {
+// The build can replace literal calls with their index in the English catalog.
+let names: string[] | undefined;
+export function t(id: string | number, fallback?: string, vars?: Record<string, string | number>): string {
+  const key = typeof id === "number" ? (names ??= Object.keys(CATALOGS.en))[id] : id;
   const cat = CATALOGS[currentLocale] || CATALOGS.en || {};
-  const text = cat[key] ?? CATALOGS.en?.[key] ?? fallback ?? key;
-  return interpolate(text, vars);
+  const text = cat[key] ?? CATALOGS.en?.[key];
+  if (text == null) return interpolate(fallback ?? key, vars);
+  return interpolate(text.replace(/\\n/g, "\n").replace(/\\s/g, " "), vars);
 }
 
 export function trs(english: string): string {

@@ -1,5 +1,5 @@
-//! The client's language: the catalogs `i18n/en.msg` (English, the source and the key list), `i18n/ja.msg` and `i18n/es.msg`, read once from
-//! the copies compiled in, and a device-local choice (Automatic, English, 日本語, Español; Automatic follows the system language).
+//! The client's language: the catalogs `i18n/en.msg` (English, the source and the key list), `i18n/ja.msg` and the Spanish and Simplified Chinese catalogs, read once from
+//! the copies compiled in, and a device-local choice (Automatic, English, 日本語, Español, 简体中文; Automatic follows the system language).
 //!
 //! Three ways in, all pure and cached:
 //!   * `t(key)` / `tf(key, args)`: a message by its key, in the language in force (English when the catalog has no entry).
@@ -12,13 +12,14 @@ use std::{borrow::Cow, collections::HashMap, sync::{atomic::{AtomicU8, Ordering}
 
 pub const EN_MSG: &str = include_str!("../../../i18n/en.msg");
 pub const JA_MSG: &str = include_str!("../../../i18n/ja.msg");
+pub const ZH_MSG: &str = include_str!("../../../i18n/zh.msg");
 pub const ES_MSG: &str = include_str!("../../../i18n/es.msg");
 
 /// The choices, as kept in the local settings file and shown in Settings: (value, catalog key of its label).
-pub const CHOICES: [(&str, &str); 4] = [("auto", "settings.lang.auto"), ("en", "settings.lang.en"), ("ja", "settings.lang.ja"), ("es", "settings.lang.es")];
+pub const CHOICES: [(&str, &str); 5] = [("auto", "settings.lang.auto"), ("en", "settings.lang.en"), ("ja", "settings.lang.ja"), ("es", "settings.lang.es"), ("zh", "settings.lang.zh")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lang { En, Ja, Es }
+pub enum Lang { En, Ja, Es, Zh }
 
 // ---- the message grammar -----------------------------------------------------------------------------------------------------------------
 #[derive(Clone, Debug, PartialEq)]
@@ -160,7 +161,7 @@ fn number_prefix(text: &str) -> impl Iterator<Item = (u64, &str)> {
 /// says too and means otherwise (a Settings group's "Connect" is not the verb on a button: the nav draws its groups by key).
 const NO_REVERSE: &[&str] = &["proj.addcand", "native.hub.connection", "native.task.parameter", "secret.asks", "voice.model.ready", "android.quiet.range", "gpui.settings.group.connect", "gpui.settings.group.system"];
 pub struct Catalog {
-    en: HashMap<String, Vec<Node>>, ja: HashMap<String, Vec<Node>>, es: HashMap<String, Vec<Node>>,
+    en: HashMap<String, Vec<Node>>, ja: HashMap<String, Vec<Node>>, es: HashMap<String, Vec<Node>>, zh: HashMap<String, Vec<Node>>,
     /// English text of a message with no argument → its key.
     exact: HashMap<String, String>,
     /// Messages with arguments, the longest fixed text first (the most specific wins): key and the fixed text's length.
@@ -173,10 +174,11 @@ fn fixed_len(nodes: &[Node]) -> usize { nodes.iter().map(|n| match n { Node::Tex
 fn plain(nodes: &[Node]) -> Option<String> { let mut s = String::new(); for n in nodes { match n { Node::Text(t) => s.push_str(t), _ => return None } } Some(s) }
 
 impl Catalog {
-    pub fn from(en: &str, ja: &str) -> Catalog { Self::from_all(en, ja, "") }
-    pub fn from_all(en: &str, ja: &str, es: &str) -> Catalog {
+    pub fn from(en: &str, ja: &str) -> Catalog { Self::from_all(en, ja, "", "") }
+    pub fn from_all(en: &str, ja: &str, es: &str, zh: &str) -> Catalog {
         let en: HashMap<String, Vec<Node>> = entries(en).into_iter().map(|(k, v)| (k, parse(&v))).collect();
         let ja: HashMap<String, Vec<Node>> = entries(ja).into_iter().map(|(k, v)| (k, parse(&v))).collect();
+        let zh = entries(zh).into_iter().map(|(k, v)| (k, parse(&v))).collect();
         let es: HashMap<String, Vec<Node>> = entries(es).into_iter().map(|(k, v)| (k, parse(&v))).collect();
         let mut exact: HashMap<String, String> = HashMap::new(); let mut templates = Vec::new();
         let mut keys: Vec<&String> = en.keys().collect(); keys.sort();
@@ -190,12 +192,12 @@ impl Catalog {
             }
         }
         templates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        Catalog { en, ja, es, exact, templates }
+        Catalog { en, ja, es, zh, exact, templates }
     }
     pub fn keys(&self) -> Vec<&String> { let mut k: Vec<&String> = self.en.keys().collect(); k.sort(); k }
     pub fn has(&self, key: &str, lang_ja: bool) -> bool { self.has_lang(key, if lang_ja { Lang::Ja } else { Lang::En }) }
     pub fn has_lang(&self, key: &str, lang: Lang) -> bool {
-        match lang { Lang::Ja => self.ja.contains_key(key), Lang::Es => self.es.contains_key(key), Lang::En => self.en.contains_key(key) }
+        match lang { Lang::Ja => self.ja.contains_key(key), Lang::Es => self.es.contains_key(key), Lang::Zh => self.zh.contains_key(key), Lang::En => self.en.contains_key(key) }
     }
     pub fn message(&self, key: &str, ja: bool, args: &[(&str, Arg)]) -> Option<String> {
         self.message_in(key, if ja { Lang::Ja } else { Lang::En }, args)
@@ -204,6 +206,7 @@ impl Catalog {
         let nodes = match lang {
             Lang::Ja => self.ja.get(key).or_else(|| self.en.get(key))?,
             Lang::Es => self.es.get(key).or_else(|| self.en.get(key))?,
+            Lang::Zh => self.zh.get(key).or_else(|| self.en.get(key))?,
             Lang::En => self.en.get(key)?,
         };
         let mut s = String::new(); render(nodes, args, None, &mut s); Some(s)
@@ -240,18 +243,18 @@ impl Catalog {
         self.message_in(&k, lang, &args)
     }
 }
-pub fn catalog() -> &'static Catalog { static C: OnceLock<Catalog> = OnceLock::new(); C.get_or_init(|| Catalog::from_all(EN_MSG, JA_MSG, ES_MSG)) }
+pub fn catalog() -> &'static Catalog { static C: OnceLock<Catalog> = OnceLock::new(); C.get_or_init(|| Catalog::from_all(EN_MSG, JA_MSG, ES_MSG, ZH_MSG)) }
 
 // ---- the language in force ----------------------------------------------------------------------------------------------------------------
-const AUTO: u8 = 0; const EN: u8 = 1; const JA: u8 = 2; const ES: u8 = 3;
+const AUTO: u8 = 0; const EN: u8 = 1; const JA: u8 = 2; const ES: u8 = 3; const ZH: u8 = 4;
 /// A test reads English unless it says otherwise (`with_lang`), whatever language the machine it runs on speaks.
 static CHOICE: AtomicU8 = AtomicU8::new(if cfg!(test) { EN } else { AUTO });
 #[cfg(test)]
 thread_local! { static ONLY_HERE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) }; }
-/// Run `f` with this thread's language "en", "ja" or "es" (other test threads keep theirs).
+/// Run `f` with this thread's language "en", "ja", "es" or "zh" (other test threads keep theirs).
 #[cfg(test)]
 pub fn with_lang<R>(lang: &str, f: impl FnOnce() -> R) -> R {
-    let prev = ONLY_HERE.with(|c| c.replace(Some(match lang { "ja" => JA, "es" => ES, _ => EN })));
+    let prev = ONLY_HERE.with(|c| c.replace(Some(match lang { "ja" => JA, "es" => ES, "zh" => ZH, _ => EN })));
     if let Ok(mut c) = cache().lock() { c.clear(); }
     let r = f();
     ONLY_HERE.with(|c| c.set(prev)); if let Ok(mut c) = cache().lock() { c.clear(); }
@@ -263,24 +266,29 @@ fn current() -> u8 {
 }
 fn cache() -> &'static Mutex<HashMap<String, String>> { static C: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new(); C.get_or_init(Default::default) }
 
-/// The device's choice: "auto", "en", "ja" or "es" (anything else is "auto"). Clears what was translated.
-pub fn set_choice(v: &str) { CHOICE.store(match v { "en" => EN, "ja" => JA, "es" => ES, _ => AUTO }, Ordering::Relaxed); if let Ok(mut c) = cache().lock() { c.clear(); } }
-pub fn choice() -> &'static str { match current() { EN => "en", JA => "ja", ES => "es", _ => "auto" } }
+/// The device's choice: "auto", "en", "ja", "es" or "zh" (anything else is "auto"). Clears what was translated.
+pub fn set_choice(v: &str) { CHOICE.store(match v { "en" => EN, "ja" => JA, "es" => ES, "zh" => ZH, _ => AUTO }, Ordering::Relaxed); if let Ok(mut c) = cache().lock() { c.clear(); } }
+pub fn choice() -> &'static str { match current() { EN => "en", JA => "ja", ES => "es", ZH => "zh", _ => "auto" } }
 /// The language currently in force: the choice, and for Automatic the system's language.
-pub fn active_lang() -> Lang { match current() { JA => Lang::Ja, ES => Lang::Es, EN => Lang::En, _ => system_lang() } }
+pub fn active_lang() -> Lang { match current() { JA => Lang::Ja, ES => Lang::Es, ZH => Lang::Zh, EN => Lang::En, _ => system_lang() } }
 /// Whether the interface is in Japanese now.
 pub fn is_ja() -> bool { active_lang() == Lang::Ja }
-pub fn tag() -> &'static str { match active_lang() { Lang::Ja => "ja", Lang::Es => "es", Lang::En => "en" } }
+pub fn tag() -> &'static str { match active_lang() { Lang::Ja => "ja", Lang::Es => "es", Lang::Zh => "zh", Lang::En => "en" } }
 
-/// Whether the system's language is Japanese or Spanish. The environment first (LC_ALL, LC_MESSAGES, LANGUAGE, LANG: Linux and a terminal start), else the
+/// Resolve the system language. The environment first (LC_ALL, LC_MESSAGES, LANGUAGE, LANG: Linux and a terminal start), else the
 /// platform's own setting: macOS's AppleLanguages (an app started from the Dock has no LANG), Windows' user locale name.
 pub fn system_lang() -> Lang {
     static S: OnceLock<Lang> = OnceLock::new();
-    *S.get_or_init(|| { let s = system_language(); if language_is_ja(&s) { Lang::Ja } else if language_is_es(&s) { Lang::Es } else { Lang::En } })
+    *S.get_or_init(|| language_for(&system_language()))
 }
 pub fn system_is_ja() -> bool { system_lang() == Lang::Ja }
-pub fn language_is_ja(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "ja" || t.starts_with("ja_") || t.starts_with("ja-") || t.starts_with("ja.") || t.starts_with("ja@") }
-pub fn language_is_es(tag: &str) -> bool { let t = tag.trim().to_ascii_lowercase(); t == "es" || t.starts_with("es_") || t.starts_with("es-") || t.starts_with("es.") || t.starts_with("es@") }
+pub fn language_is_ja(tag: &str) -> bool { language_for(tag) == Lang::Ja }
+pub fn language_is_es(tag: &str) -> bool { language_for(tag) == Lang::Es }
+fn language_for(tag: &str) -> Lang {
+    match tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "zh" => Lang::Zh, "ja" => Lang::Ja, "es" => Lang::Es, _ => Lang::En,
+    }
+}
 fn system_language() -> String {
     for k in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
         if let Some(v) = std::env::var_os(k).map(|v| v.to_string_lossy().to_string()).filter(|v| !v.is_empty() && v != "C" && v != "POSIX") {
@@ -350,7 +358,27 @@ fn translate(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn cat() -> Catalog { Catalog::from_all(EN_MSG, JA_MSG, ES_MSG) }
+    #[test]
+    fn chinese_locale_choice_and_fallback() {
+        for tag in ["zh", "zh-CN", "ZH_cn.UTF-8", "zh-Hans", "zh-Hans-CN", "zh-SG", "zh-TW"] {
+            assert_eq!(language_for(tag), Lang::Zh);
+        }
+        for tag in ["zho", "zhx", "en", "fr"] { assert_eq!(language_for(tag), Lang::En); }
+        assert_eq!(language_for("JA_jp"), Lang::Ja);
+        assert_eq!(language_for("es-MX"), Lang::Es);
+        with_lang("zh", || {
+            assert_eq!(choice(), "zh");
+            assert_eq!(tag(), "zh");
+            assert_eq!(t("common.cancel"), "取消");
+            assert_eq!(trs("Language"), "语言");
+            assert_eq!(trs("New thread"), "新建对话");
+            assert_eq!(trs("Buy now · $12.30"), "立即购买 · $12.30");
+            assert_eq!(trs("Order service is not running"), "订单服务未运行");
+            assert_eq!(tf("order.lead.days", &[("days", 1.into())]), "预计交期：1 天");
+        });
+        assert_eq!(Catalog::from("a = Hello {name}", "").message_in("a", Lang::Zh, &[("name", "Sam".into())]).as_deref(), Some("Hello Sam"));
+    }
+    fn cat() -> Catalog { Catalog::from_all(EN_MSG, JA_MSG, ES_MSG, ZH_MSG) }
     #[test] fn the_real_catalogs_parse_and_the_known_words_translate() {
         let c = cat();
         assert!(c.keys().len() > 1000);
@@ -363,11 +391,12 @@ mod tests {
         let en = entries(EN_MSG);
         let enm: HashMap<&String, &String> = en.iter().map(|(k, v)| (k, v)).collect();
         let mut bad = Vec::new();
-        for (lang, src) in [("Japanese", JA_MSG), ("Spanish", ES_MSG)] {
+        for (lang, src) in [("Japanese", JA_MSG), ("Spanish", ES_MSG), ("Chinese", ZH_MSG)] {
             let cat = entries(src);
             let cm: HashMap<&String, &String> = cat.iter().map(|(k, v)| (k, v)).collect();
             for (k, v) in &en {
                 match cm.get(k) {
+                    None if lang == "Chinese" => (),
                     None => bad.push(format!("{k}: no {lang}")),
                     Some(t) => { let (a, b) = (names(&parse(v)), names(&parse(t))); if a != b { bad.push(format!("{k}: arguments {a:?} in English, {b:?} in {lang}")); } }
                 }

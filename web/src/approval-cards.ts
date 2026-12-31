@@ -64,10 +64,12 @@ function formatDurationLabel(hours: number, locale = getLocale()): string {
   if (hours % 24 === 0) {
     const days = hours / 24;
     if (locale === "ja") return `${days}日間`;
+    if (locale === "zh") return `${days} 天`;
     if (locale === "es") return days === 1 ? "1 día" : `${days} días`;
     return days === 1 ? "1 day" : `${days} days`;
   }
   if (locale === "ja") return `${hours}時間`;
+  if (locale === "zh") return `${hours} 小时`;
   if (locale === "es") return `${hours} h`;
   return `${hours} h`;
 }
@@ -295,7 +297,7 @@ export function formatShortDateMs(ms: number): string {
   const d = new Date(ms);
   const m = d.getUTCMonth();
   const day = d.getUTCDate();
-  if (lang === "ja") return `${m + 1}月${day}日`;
+  if (lang === "ja" || lang === "zh") return `${m + 1}月${day}日`;
   if (lang === "es") {
     const es = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
     return `${day} ${es[m] ?? ""}`;
@@ -314,6 +316,7 @@ export function toolNameFromHead(head: string): string {
 }
 
 function durationPhrase(hours: number, lang: string): string {
+  if (lang === "zh") return hours !== 24 && hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小时`;
   if (hours === 24) return lang === "es" ? "24 horas" : lang === "ja" ? "24時間" : "24 hours";
   if (hours % 24 === 0) {
     const days = hours / 24;
@@ -324,6 +327,7 @@ function durationPhrase(hours: number, lang: string): string {
 
 export function sessionButtonLabel(tool: string): string {
   const lang = getLocale();
+  if (lang === "zh") return `本次会话允许所有 ${tool} 操作`;
   if (lang === "es") return `Permitir todo ${tool} en esta sesión`;
   if (lang === "ja") return `セッション中は ${tool} をすべて許可`;
   return `Allow all ${tool} for session`;
@@ -332,6 +336,7 @@ export function sessionButtonLabel(tool: string): string {
 export function longerButtonLabel(open: boolean): string {
   const caret = open ? "▴" : "▾";
   const lang = getLocale();
+  if (lang === "zh") return `延长授权 ${caret}`;
   if (lang === "es") return `Permitir más tiempo ${caret}`;
   if (lang === "ja") return `期間指定で許可 ${caret}`;
   return `Allow longer ${caret}`;
@@ -341,6 +346,7 @@ export function longerPresetLabel(tool: string, hours: number, untilMs: number):
   const lang = getLocale();
   const dur = durationPhrase(hours, lang);
   const date = formatShortDateMs(untilMs);
+  if (lang === "zh") return `在当前对话中允许所有 ${tool} 操作，有效期 ${dur}（至 ${date}）`;
   if (lang === "es") return `Permitir todo ${tool} en este hilo durante ${dur} (hasta ${date})`;
   if (lang === "ja") return `このスレッドで ${tool} を ${dur} 許可（${date}まで）`;
   return `Allow all ${tool} in this thread for ${dur} (until ${date})`;
@@ -348,6 +354,7 @@ export function longerPresetLabel(tool: string, hours: number, untilMs: number):
 
 export function longerProjectLabel(tool: string, project: string): string {
   const lang = getLocale();
+  if (lang === "zh") return `在 ${project} 中允许所有 ${tool} 操作，直至撤销`;
   if (lang === "es") return `Permitir todo ${tool} en ${project} hasta que lo revoque`;
   if (lang === "ja") return `${project} で取り消すまで ${tool} をすべて許可`;
   return `Allow all ${tool} in ${project} until I revoke`;
@@ -363,12 +370,14 @@ export function resolvedGrantNotice(
   const lang = getLocale();
   if (scope === "this_project") {
     const proj = project || "this project";
+    if (lang === "zh") return `已允许在 ${proj} 中执行所有 ${tool} 操作，直至撤销`;
     if (lang === "es") return `Permitido todo ${tool} en ${proj} hasta que lo revoques`;
     if (lang === "ja") return `${proj} で取り消すまで ${tool} をすべて許可しました`;
     return `Allowed all ${tool} in ${proj} until you revoke`;
   }
   const dur = durationPhrase(hours ?? 168, lang);
   const date = untilMs ? formatShortDateMs(untilMs) : "";
+  if (lang === "zh") return `已允许在当前对话中执行所有 ${tool} 操作，有效期 ${dur}（至 ${date}）`;
   if (lang === "es") return `Permitido todo ${tool} en este hilo durante ${dur} (hasta ${date})`;
   if (lang === "ja") return `このスレッドで ${tool} を ${dur} 許可しました（${date}まで）`;
   return `Allowed all ${tool} in this thread for ${dur} (until ${date})`;
@@ -376,6 +385,7 @@ export function resolvedGrantNotice(
 
 export function changeLinkLabel(): string {
   const lang = getLocale();
+  if (lang === "zh") return `更改`;
   if (lang === "es") return "Cambiar";
   if (lang === "ja") return "変更";
   return "Change";

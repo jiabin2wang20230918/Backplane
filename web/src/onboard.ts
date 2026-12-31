@@ -177,7 +177,7 @@ export interface OnboardCallbacks {
   mountConnectPanel?: (host: HTMLElement, provider: string) => void;
 }
 
-// Keep all shared onboarding + rail i18n keys in the Web bundle so dynamic hub `trs(...)` strings translate 100% in es/ja.
+// Keep all shared onboarding + rail i18n keys in the Web bundle so dynamic hub `trs(...)` strings translate 100% in es/ja/zh.
 export function _keepOnboardI18nKeys(): string[] {
   return [
     t("onboard.welcome.title"), t("onboard.welcome.subhead"), t("onboard.welcome.cta"),
@@ -292,7 +292,7 @@ function formatCounter(raw: string): string {
   const m = /^(\d+)\s+of\s+(\d+)$/.exec(raw.trim());
   if (!m) return trs(raw);
   const loc = getLocale();
-  if (loc === "ja") return `${m[1]} / ${m[2]}`;
+  if (loc === "ja" || loc === "zh") return `${m[1]} / ${m[2]}`;
   if (loc === "es") return `${m[1]} de ${m[2]}`;
   return `${m[1]} of ${m[2]}`;
 }

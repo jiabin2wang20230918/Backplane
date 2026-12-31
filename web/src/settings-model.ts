@@ -2,7 +2,7 @@
 // and browser preference resolution. Zero DOM imports so it can be unit tested with bun test.
 
 export type WebThemePref = "auto" | "dark" | "light";
-export type WebLocalePref = "auto" | "en" | "es" | "ja";
+export type WebLocalePref = "auto" | "en" | "es" | "ja" | "zh";
 export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "keybinds" | "labs" | "about";
 export type SettingsGroupId = "general" | "workspace" | "system";
 
@@ -309,7 +309,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     icon: "sun",
     keywords: [
       "appearance", "theme", "dark", "light", "dark mode", "light mode", "auto", "color", "colour",
-      "palette", "font size", "scale", "language", "locale", "english", "espanol", "japanese",
+      "palette", "font size", "scale", "language", "locale", "english", "espanol", "japanese", "chinese", "简体中文",
       "streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "general", "screen-sharing"
     ],
   },
@@ -403,7 +403,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
  */
 export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   "general-theme": ["dark mode", "light mode", "colours", "colors", "palette", "appearance", "night mode"],
-  "general-language": ["locale", "english", "espanol", "japanese", "language", "translation", "i18n"],
+  "general-language": ["locale", "english", "espanol", "japanese", "chinese", "简体中文", "language", "translation", "i18n"],
   "general-streamer": ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "anonymous"],
   "notifications-sound": ["sound", "chime", "audio", "alert", "ding", "mute", "notifications"],
   "notifications-timezone": ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "schedule", "night"],
@@ -431,7 +431,7 @@ export function parseThemePref(raw: string | null | undefined): WebThemePref {
 }
 
 export function parseLocalePref(raw: string | null | undefined): WebLocalePref {
-  if (raw === "en" || raw === "es" || raw === "ja" || raw === "auto") return raw;
+  if (raw === "en" || raw === "es" || raw === "ja" || raw === "zh" || raw === "auto") return raw;
   return "auto";
 }
 

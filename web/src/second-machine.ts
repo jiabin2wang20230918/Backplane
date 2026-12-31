@@ -35,6 +35,7 @@ export interface SecondMachinePromptState {
 
 function browserDecideHint(locale = getLocale()): string {
   if (locale === "ja") return "コンピューターまたはスマートフォンの Backplane で許可・変更できます。";
+  if (locale === "zh") return `请在电脑或手机上确认此操作。`;
   if (locale === "es") return "Decide esto en tu computadora o teléfono.";
   return "Decide this on your computer or phone.";
 }

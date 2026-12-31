@@ -36,6 +36,7 @@ describe("Web Settings model", () => {
 
     expect(parseLocalePref(undefined)).toBe("auto");
     expect(parseLocalePref("fr")).toBe("auto");
+    expect(parseLocalePref("zh")).toBe("zh");
     expect(parseLocalePref("ja")).toBe("ja");
     expect(parseLocalePref("es")).toBe("es");
 

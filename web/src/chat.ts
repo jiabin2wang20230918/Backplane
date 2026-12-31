@@ -36,11 +36,13 @@ function formatAnsweredAsk(ask: EntryAsk): string {
     const loc = getLocale();
     if (raw === "accept" || raw === "once" || raw === "session" || raw === "allow" || raw.startsWith("allow")) {
       if (loc === "ja") return "許可しました。";
+      if (loc === "zh") return `你已允许此操作。`;
       if (loc === "es") return "Lo permitiste.";
       return "You allowed this.";
     }
     if (raw === "decline" || raw === "deny" || raw === "reject" || raw.startsWith("deny")) {
       if (loc === "ja") return "拒否しました。";
+      if (loc === "zh") return `你已拒绝此操作。`;
       if (loc === "es") return "Lo denegaste.";
       return "You denied this.";
     }

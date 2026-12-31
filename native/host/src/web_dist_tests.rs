@@ -93,7 +93,7 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         "web/dist is stale: assets/web/style.css base tokens changed (run scripts/build-web.sh)"
     );
 
-    // 1c. Filtered i18n subset for keys used by web/src must match i18n/{en,es,ja}.msg.
+    // 1c. Filtered i18n subset for keys used by web/src must match i18n/{en,es,ja,zh}.msg.
     let i18n_keys: Vec<&str> = manifest["i18nKeys"]
         .as_array()
         .expect("manifest.i18nKeys must be an array")
@@ -101,7 +101,7 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         .map(|v| v.as_str().expect("i18n key must be a string"))
         .collect();
     let mut catalogs = serde_json::Map::new();
-    for lang in ["en", "es", "ja"] {
+    for lang in ["en", "es", "ja", "zh"] {
         let mut parsed = std::collections::HashMap::<String, String>::new();
         if let Ok(raw) = fs::read_to_string(root.join(format!("i18n/{lang}.msg"))) {
             for line in raw.lines() {

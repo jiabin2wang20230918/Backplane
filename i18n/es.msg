@@ -13,6 +13,7 @@ settings.lang.auto = Automático
 settings.lang.en = English
 settings.lang.ja = 日本語
 settings.lang.es = Español
+settings.lang.zh = 简体中文
 
 settings.agent.lang = Los agentes responden en mi idioma
 settings.lang.on = Activado
@@ -7239,3 +7240,7 @@ settings.row.local.handler = Un controlador local necesita la misma ruta en este
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
+gpui.order.service.down = El servicio de pedidos no está en ejecución
+gpui.order.service.unavailable = No habrá presupuestos hasta que vuelva a funcionar
+gpui.order.bom.out = sin existencias
+gpui.order.bom.low = pocas existencias

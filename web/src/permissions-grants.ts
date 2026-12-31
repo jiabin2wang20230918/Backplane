@@ -61,6 +61,14 @@ function stringsForLocale(locale = getLocale()): PermStrings {
       onProject: (name) => `${name}`,
     };
   }
+  if (locale === "zh") {
+    return {
+      empty: "暂无已保存的授权。", revoke: "撤销", confirmRevoke: "再次点击以撤销", cancel: "取消",
+      active: "有效", expired: "已过期", revoked: "已撤销", untilRevoked: "撤销前有效",
+      expiresPrefix: "到期时间", expiredPrefix: "已过期", revokedPrefix: "已撤销",
+      grantedPrefix: "授权时间", onProject: (name) => name,
+    };
+  }
   if (locale === "es") {
     return {
       empty: "No hay permisos guardados.",
@@ -136,37 +144,37 @@ export function renderPermissionsGrants(
       const th = (grant.thread_title || "").trim();
       const proj = (grant.project_name || "").trim();
       if (grant.scope === "this_project") {
-        const p = proj || (loc === "ja" ? "このプロジェクト" : loc === "es" ? "este proyecto" : "this project");
+        const p = proj || (loc === "zh" ? "当前项目" : loc === "ja" ? "このプロジェクト" : loc === "es" ? "este proyecto" : "this project");
         toolEl.textContent =
-          loc === "ja"
+          loc === "zh" ? `允许在${p}中使用所有 ${grant.tool} 操作` : loc === "ja"
             ? `${p} の ${grant.tool} をすべて許可`
             : loc === "es"
               ? `Todo ${grant.tool} en ${p}`
               : `All ${grant.tool} in ${p}`;
       } else if (th && proj) {
         toolEl.textContent =
-          loc === "ja"
+          loc === "zh" ? `允许在对话“${th}”（${proj}）中使用所有 ${grant.tool} 操作` : loc === "ja"
             ? `スレッド「${th}」(${proj}) の ${grant.tool} をすべて許可`
             : loc === "es"
               ? `Todo ${grant.tool} en el hilo ${th} (${proj})`
               : `All ${grant.tool} in thread ${th} (${proj})`;
       } else if (th) {
         toolEl.textContent =
-          loc === "ja"
+          loc === "zh" ? `允许在对话“${th}”中使用所有 ${grant.tool} 操作` : loc === "ja"
             ? `スレッド「${th}」の ${grant.tool} をすべて許可`
             : loc === "es"
               ? `Todo ${grant.tool} en el hilo ${th}`
               : `All ${grant.tool} in thread ${th}`;
       } else if (proj) {
         toolEl.textContent =
-          loc === "ja"
+          loc === "zh" ? `允许在当前对话（${proj}）中使用所有 ${grant.tool} 操作` : loc === "ja"
             ? `このスレッド (${proj}) の ${grant.tool} をすべて許可`
             : loc === "es"
               ? `Todo ${grant.tool} en este hilo (${proj})`
               : `All ${grant.tool} in this thread (${proj})`;
       } else {
         toolEl.textContent =
-          loc === "ja"
+          loc === "zh" ? `允许在当前对话中使用所有 ${grant.tool} 操作` : loc === "ja"
             ? `このスレッドの ${grant.tool} をすべて許可`
             : loc === "es"
               ? `Todo ${grant.tool} en este hilo`
