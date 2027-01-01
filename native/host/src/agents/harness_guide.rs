@@ -128,13 +128,16 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
                 .as_ref()
                 .map(|c| c.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n"))
                 .unwrap_or_else(|| "(no pinned KiStack skills found)".into());
+            let review = bundled_skill_path("kicad-review")
+                .map(|p| format!("For KiCad schematic or PCB reviews, follow the bundled `kicad-review` checklists (`{p}`).\n"))
+                .unwrap_or_default();
             let sch_cap_path = bundled_skill_path("kicad-schematic-capture")
                 .map(|p| format!(" (`{p}`)"))
                 .unwrap_or_default();
             let ops_ref = kicad_edit_frontier_description();
             format!(
                 "{runtime_line}\n\
-Mandatory KiCad Workflow:\n\
+{review}Mandatory KiCad Workflow:\n\
 1. Before creating or editing any schematic, symbol, footprint, or PCB, read and follow the matching pinned KiStack `SKILL.md` below (use this pinned copy, never older copies under `~/.agents/skills`):\n{ks_list}\n\
 2. Creating a new KiCad project must use `kicad_edit {{path, create: true, ops}}` (in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Always inspect and edit KiCad documents via `kicad_edit` (or `kicad_ipc` only for operations it lacks). Never write `.kicad_pro`, `.kicad_sch`, `.kicad_pcb`, `.kicad_mod`, or `.kicad_dru` directly or via raw Python S-expression generator scripts. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
 3. Part selection, footprints, stock, and MPNs must use the `pcbparts` MCP tools (`jlc_search`, `jlc_stock_check`, `jlc_get_part`, `jlc_get_parts`, `cse_search`, `cse_get_kicad`, etc.).\n\

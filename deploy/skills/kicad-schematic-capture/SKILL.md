@@ -9,6 +9,8 @@ Capture a schematic as a **plan**: JSON that describes each functional block in 
 
 Everything below is a `kicad_edit {path, ops}` call on the root `.kicad_sch` (`path`); to draw a sub-sheet, `path` is that sheet's file (`plan_apply` then draws and clears that sheet only). The read-only ops (`pins`, `plan_check`, `audit`, `nets`, `render`) and `localsym` go in a call of their own; they never open the document in KiCad. Never write `.kicad_sch` / `.kicad_pro` / `.kicad_sym` text yourself. The full op reference is in `docs/kicad-edit.md` ("Schematic capture") and `harness_guide("kicad")`.
 
+For redraws, read the bundled `kicad-review` schematic checklist before clearing a sheet. Capture the root netlist first and repeat the checks after saving.
+
 ## Wiring rules
 
 **Never use global labels (`global_label`) on any sheet, including between blocks or for power.**

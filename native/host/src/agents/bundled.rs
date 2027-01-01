@@ -85,10 +85,15 @@ mod tests {
         assert!(d.join("skills/sendcutsend/scripts/scs.py").is_file() && d.join("skills/sendcutsend/scripts/scs_step.py").is_file());
         assert!(std::fs::read_to_string(d.join("skills/altium/SKILL.md")).unwrap().starts_with("---\nname: altium\n") && d.join("skills/altium/recipes/pcb_drc.pas").is_file());
         assert!(!stale.exists() && !h.join("bundled/skills/gone").exists(), "a skill an older build shipped is removed");
+        let review = d.join("skills/kicad-review");
+        let entry = std::fs::read_to_string(review.join("SKILL.md")).unwrap();
+        for rel in ["references/schematic.md", "references/pcb.md"] {
+            assert!(entry.contains(rel) && review.join(rel).is_file(), "{rel}");
+        }
         let t0 = std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20)); install(&h).unwrap();
         assert_eq!(std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap(), t0, "an unchanged file is not rewritten");
-        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "blender-render", "solidcraft-cad", "mechanical-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "skill-creator", "altium", "sendcutsend", "kicad-schematic-capture"] {
+        let l = list(&d); for name in ["backplane-buy", "manufacturing-review", "fab-spec", "kicad-sim", "freecad", "blender-render", "solidcraft-cad", "mechanical-cad", "kicad-ipc", "add-mcp-server", "add-custom-skill", "skill-creator", "altium", "sendcutsend", "kicad-schematic-capture", "kicad-review"] {
             let (_, trigger, path) = l.iter().find(|s| s.0 == name).expect(name);
             assert!(!trigger.is_empty() && Path::new(path).is_file(), "{name}");
         }
