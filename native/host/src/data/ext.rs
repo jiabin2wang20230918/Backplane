@@ -98,8 +98,11 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let setting = |k: &str| crate::statehost::policies().and_then(|x| x.with_state(|st| st.settings.get(k).cloned())).flatten().unwrap_or_default();
     let pick = |k: &str, dflt: String| if p.get(k).is_some() { s(p, k).to_string() } else if th.is_empty() { dflt } else { s(&now, k).to_string() };
     let info = models_info_for(hub, &far_link);
+    let choice = if !is_far && th.is_empty() {
+        crate::settings::models::new_choice(hub, &setting("agent.provider"), p, setting)
+    } else { None };
     let provider = pick("provider", {
-        let d = if is_far {
+        let d = if let Some(c) = &choice { c.provider.clone() } else if is_far {
             crate::settings::models::default_agent(&setting("agent.provider"), &info, &[])
         } else {
             crate::settings::models::default_now(&setting("agent.provider"), &setting("accounts.inventory"))
@@ -109,7 +112,12 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let raw_model = pick("model", if p.get("provider").is_some() { String::new() } else { setting("agent.model") });
     // a local thread's own account's catalog (the one the desktop's picker lists) over the hub's detected list
     let info = if !is_far && !th.is_empty() && p.get("provider").is_none() { crate::statehost::policies().and_then(|x| x.with_state(|st| crate::present::keys::info_for_thread(st, th, &info))).unwrap_or(info) } else { info };
-    let model = crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info));
+    let info = match &choice {
+        Some(c) if !c.catalog.is_empty() => crate::present::keys::with_catalog(&info, &provider, &c.catalog),
+        _ => info,
+    };
+    let model = choice.map_or_else(|| crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info)),
+        |c| c.model(s(p, "model"), &raw_model));
     let models = crate::settings::models::all_value_of(&info);
     let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", "approval-required".into()));
     let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);

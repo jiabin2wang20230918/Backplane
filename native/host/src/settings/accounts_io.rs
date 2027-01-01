@@ -340,7 +340,9 @@ struct Queued { me: Arc<Accounts>, id: String }
 impl Drop for Queued { fn drop(&mut self) { let mut g = self.me.inner.lock().unwrap(); if let Some(n) = g.launching.get_mut(&self.id) { *n = n.saturating_sub(1); if *n == 0 { g.launching.remove(&self.id); } } } }
 #[cfg(test)] struct WaitingCheck { me: Arc<Accounts>, id: String }
 #[cfg(test)] impl Drop for WaitingCheck { fn drop(&mut self) { let mut g = self.me.inner.lock().unwrap(); if let Some(n) = g.waiting_check.get_mut(&self.id) { *n = n.saturating_sub(1); if *n == 0 { g.waiting_check.remove(&self.id); } } } }
-pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>,
+pub struct Accounts {
+    pub(crate) agents: std::sync::OnceLock<std::sync::Weak<crate::agents::Agents>>,
+    root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>,
     /// Claude's usage read with each login's own token (claude_usage.rs): the request, and the CLI's own store. None in a test hub, a stand-in hub and a copy:
     /// the stand-in CLI's `get_usage` is read instead.
     usage: Mutex<Option<(super::claude_usage::Get, Option<PathBuf>)>>,
@@ -572,12 +574,35 @@ impl Accounts {
         let usage = real.then(|| (super::claude_usage::curl(), super::claude_usage::default_dir()));
         // a gateway is the person's own endpoint: its list is read on a test hub too (a stand-in rig's fake gateway), never in a unit test or on a copy
         let gateway = !cfg!(test) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
-        Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
+        Accounts { agents: Default::default(), root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
             gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
     pub fn root(&self) -> &Path { &self.root }
     /// Profile ids in the registry now.
+    pub(crate) fn vault_open(&self) -> bool { self.tokens.lock().unwrap().open() }
+    pub(crate) fn installed(&self, provider: &str) -> bool { (self.resolve)(provider).is_ok() }
+
+    pub(crate) fn threads_on(&self, profile: &str) -> Vec<String> {
+        self.inner.lock().unwrap().runs_on.iter().filter(|(_, (id, _))| id == profile).map(|(th, _)| th.clone()).collect()
+    }
+
+    /// Retry after a registry removal even when the vault was locked at the time.
+    pub(crate) fn finish_removal(&self, id: &str) -> bool {
+        if !valid_id(id) { return false }
+        let g = self.inner.lock().unwrap();
+        if !g.load_error.is_empty() || g.profiles.iter().any(|p| p.id == id) { return false }
+        drop(g);
+        let t = self.tokens.lock().unwrap().clone();
+        if !t.open() { return false }
+        t.del(id);
+        if t.get(id).is_some() || !t.open() { return false }
+        match std::fs::remove_dir_all(self.root.join(id)) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
     pub fn ids(&self) -> Vec<String> { self.inner.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect() }
     /// The 0.14 import: profiles of another home's registry (its `profiles.json` entries) whose folders were copied under `root` first. Each valid
     /// one whose id is not here yet is added; with `signed_in` false its login was not copied, so it reads expired and asks for a sign-in.
@@ -1081,7 +1106,18 @@ impl Accounts {
     pub fn state_of(&self, id: &str) -> String { self.inner.lock().unwrap().profiles.iter().find(|p| p.id == id).map(|p| p.state.clone()).unwrap_or_default() }
     /// Thread `th`'s provider process runs on profile `id` from now on (accounts_hub::Busy::for_thread): the token ends it in `run_off`, and only it, so the guard of a process
     /// that was replaced cannot clear its successor's record.
-    pub fn run_on(&self, th: &str, id: &str) -> u64 { let mut g = self.inner.lock().unwrap(); g.runs_seq += 1; let t = g.runs_seq; g.runs_on.insert(th.to_string(), (id.to_string(), t)); t }
+    pub fn run_on(&self, th: &str, id: &str) -> Result<u64, String> {
+        let mut g = self.inner.lock().unwrap();
+        // A removal can win between launch_plan and the actor receiving its plan.
+        if g.jobs.get(id).is_some_and(|job| job == "remove") || !g.profiles.iter().any(|p| p.id == id) {
+            return Err("The account was removed before the turn started.".into())
+        }
+        *g.busy.entry(id.to_string()).or_insert(0) += 1;
+        g.runs_seq += 1;
+        let t = g.runs_seq;
+        g.runs_on.insert(th.to_string(), (id.to_string(), t));
+        Ok(t)
+    }
     pub fn run_off(&self, th: &str, token: u64) { let mut g = self.inner.lock().unwrap(); if g.runs_on.get(th).map_or(false, |(_, t)| *t == token) { g.runs_on.remove(th); } }
     /// Tests: a routine check (the 5-minute refresh) holds profile `id` until `release_check`, so a start on it waits in launch_plan, running and on no login. Taken once the
     /// profile is free: the hub's own refresh checks a planted profile on its first tick, and under load that check can still be running here (it failed a full gate).
@@ -1266,7 +1302,7 @@ impl Accounts {
             for (aid, tx) in attempts { self.cancel(&aid, "cancelled", ""); if let Some(t) = tx { let _ = t.send(Cmd::Cancel); } }
             { let mut g = self.inner.lock().unwrap(); if g.jobs.get(&pid).map_or(false, |j| j.starts_with("attempt:")) { g.jobs.remove(&pid); } }
         }
-        let job = self.hold(&pid, "status", false).map_err(|why| Some(why.to_string()))?;
+        let job = self.hold(&pid, if op == "remove" { "remove" } else { "status" }, false).map_err(|why| Some(why.to_string()))?;
         // why an op inside was refused (a turn running on the account), said instead of the generic failure
         let refused = std::sync::atomic::AtomicBool::new(false);
         let turn_runs = || { refused.store(true, std::sync::atomic::Ordering::Relaxed); Err(()) };
@@ -1748,7 +1784,7 @@ impl Accounts {
         let say = |provider: &str, v: Value| { let mut g = self.inner.lock().unwrap(); if g.default_login.get(provider) != Some(&v) { g.default_login.insert(provider.into(), v); g.revision += 1; } };
         if claim("default-claude") {
             if std::env::var_os("ANTHROPIC_API_KEY").is_some() {
-                say("claude", json!({"state":"unknown","reason":"ANTHROPIC_API_KEY is set: Claude Code uses that key, not a sign-in"}));
+                say("claude", json!({"state":"unknown","ready":true,"reason":"ANTHROPIC_API_KEY is set: Claude Code uses that key, not a sign-in"}));
             } else if (self.resolve)("claude").is_ok() {
                 match self.cli(None, "claude", &["auth", "status"]).await {
                     Ok((0, data)) if data["loggedIn"] == true && data["authMethod"] == "claude.ai" => {
@@ -1766,7 +1802,7 @@ impl Accounts {
                     r => {
                         // signed in some other way (a Console key), signed out, or no answer: said plainly, never a guess at who
                         say("claude", match &r {
-                            Ok((_, d)) if d["loggedIn"] == true => json!({"state":"unknown","reason":"Claude Code is signed in without a subscription (a Console or API key): it does not say whose","email":label(d["email"].as_str().unwrap_or(""))}),
+                            Ok((_, d)) if d["loggedIn"] == true => json!({"state":"unknown","ready":true,"reason":"Claude Code is signed in without a subscription (a Console or API key): it does not say whose","email":label(d["email"].as_str().unwrap_or(""))}),
                             Ok((_, d)) if d["loggedIn"] == false => json!({"state":"signed-out"}),
                             _ => json!({"state":"unknown","reason":"Claude Code did not say who is signed in"}),
                         });
@@ -1811,9 +1847,10 @@ impl Accounts {
 fn codex_default_login(read: Result<Value, ()>) -> Value {
     match read {
         Ok(a) if a["account"]["type"] == "chatgpt" => login_of(&a["account"]["email"], &a["account"]["planType"], a["workspaceRouting"]["chatgptAccountId"].as_str(), None),
-        Ok(a) if a["account"].is_null() && a["requiresOpenaiAuth"] == false => json!({"state":"unknown","reason":"Codex uses a custom provider that does not require OpenAI sign-in"}),
-        Ok(a) if a["account"].is_null() => json!({"state":"signed-out"}),
-        Ok(_) => json!({"state":"unknown","reason":"Codex is signed in with an API key: it does not say whose"}),
+        Ok(a) if a["account"].is_null() && a["requiresOpenaiAuth"] == false => json!({"state":"unknown","ready":true,"reason":"Codex uses a custom provider that does not require OpenAI sign-in"}),
+        Ok(a) if a.get("account").is_some_and(Value::is_null) => json!({"state":"signed-out"}),
+        Ok(a) if !a["account"].is_object() => json!({"state":"unknown"}),
+        Ok(_) => json!({"state":"unknown","ready":true,"reason":"Codex is signed in with an API key: it does not say whose"}),
         Err(_) => json!({"state":"unknown","reason":"Codex did not say who is signed in"}),
     }
 }
@@ -2617,9 +2654,9 @@ for l in sys.stdin:
         let gpt = codex_default_login(Ok(json!({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"workspaceRouting":{"chatgptAccountId":"acc1"},"requiresOpenaiAuth":true})));
         assert_eq!((gpt["state"].as_str(), gpt["email"].as_str()), (Some("known"), Some("person@example.com")));
         let key = codex_default_login(Ok(json!({"account":{"type":"apiKey"},"requiresOpenaiAuth":true})));
-        assert_eq!(key["state"], "unknown");
+        assert_eq!(key["state"], "unknown"); assert_eq!(key["ready"], true);
         let custom = codex_default_login(Ok(json!({"account":null,"requiresOpenaiAuth":false})));
-        assert_eq!(custom["state"], "unknown", "custom provider needing no OpenAI auth is not signed-out: {custom}");
+        assert_eq!(custom["ready"], true); assert_eq!(custom["state"], "unknown", "custom provider needing no OpenAI auth is not signed-out: {custom}");
         let out = codex_default_login(Ok(json!({"account":null,"requiresOpenaiAuth":true})));
         assert_eq!(out["state"], "signed-out");
         let out_legacy = codex_default_login(Ok(json!({"account":null})));

@@ -563,7 +563,7 @@ impl Bots {
                 super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":gs(p, "persona"),"at":now}), look, auto, &color)];
             (bot, th, evs)
         };
-        let evs = self.accounts_created(evs).await;
+        let evs = self.bot_accounts(evs, p).await;
         let r = self.hub.commit_many(&evs).await;
         drop(_tx);
         if let Err(e) = r { return vec![err(id, &format!("{e:#}"))] }
@@ -670,6 +670,20 @@ impl Bots {
 
     /// Bots.say.msg / Bots.space: a person talks to a bot, the conversation starts over at hop 0. `msg` names a retry (stored once).
     /// Accounts.created: a thread of a provider with accounts starts on the default account (frozen at creation); the binding follows its ThreadCreated
+    pub(super) async fn bot_accounts(&self, mut evs: Vec<Value>, params: &Value) -> Vec<Value> {
+        let settings = self.hub.settings_batch(&[], &["agent.provider","account.default.claude","account.default.codex"]).await;
+        let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
+        if let Some(c) = crate::settings::models::new_choice(&self.hub, &get("agent.provider"), params, get) {
+            let e = &mut evs[0];
+            e["provider"] = json!(c.provider);
+            e["model"] = json!(c.model(gs(params,"model"),gs(e,"model")));
+            let binding = c.event(gs(e,"id"), e["at"].as_u64().unwrap_or_default());
+            evs.insert(1, binding);
+            return evs
+        }
+        self.accounts_created(evs).await
+    }
+
     pub(super) async fn accounts_created(&self, evs: Vec<Value>) -> Vec<Value> {
         let mut out = Vec::with_capacity(evs.len() + 1);
         for e in evs {

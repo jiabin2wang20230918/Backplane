@@ -8,6 +8,7 @@
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
 pub mod policy;
 mod tokenlink;
+pub(crate) mod tokenlink_models;
 
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
@@ -1012,8 +1013,13 @@ impl RpcHandler for EnterpriseRpc {
                 return err("Enterprise sign-in service is not running.".into());
             };
             match p["op"].as_str().unwrap_or("status") {
-                "tokenlink_status" | "tokenlink_login" | "tokenlink_refresh" | "tokenlink_logout" => {
-                    match tokenlink::handle(ent.home(), p).await {
+                "tokenlink_status" => match tokenlink::status(&ent.home()).await {
+                    Ok(view) => ok(view),
+                    Err(()) => err("tokenlink_failed".into()),
+                },
+                "tokenlink_login" | "tokenlink_refresh" | "tokenlink_logout" => {
+                    let accounts = crate::settings::accounts_hub::manager(&ent.hub, crate::agents::proc::Cli::from_env());
+                    match tokenlink::handle(ent.home(), accounts, p).await {
                         Ok(view) => ok(view),
                         Err(()) => err("tokenlink_failed".into()),
                     }

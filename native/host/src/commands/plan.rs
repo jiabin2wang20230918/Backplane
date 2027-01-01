@@ -317,16 +317,19 @@ fn create(f: &Fold, at: u64, id: &Value, p: &Value, new_root: Option<(&str, usiz
     };
     let default_prov = f.default_agent.as_deref().unwrap_or(f.get("agent.provider", "claude"));
     let explicit_prov = p.get("provider").and_then(Value::as_str);
-    let provider = explicit_prov.unwrap_or(default_prov).to_string();
+    let choice = f.new_choice.as_ref();
+    let provider = choice.map(|c| c.provider.clone()).unwrap_or_else(|| explicit_prov.unwrap_or(default_prov).to_string());
     let default_model = if explicit_prov.is_some_and(|x| x != default_prov) { "" } else { f.get("agent.model", "") };
     let raw_model = p.get("model").and_then(Value::as_str).unwrap_or(default_model);
-    let model = crate::settings::models::sanitize_model_now(&provider, raw_model);
+    let model = choice.map_or_else(|| crate::settings::models::sanitize_model_now(&provider, raw_model),
+        |c| c.model(p["model"].as_str().unwrap_or(""), default_model));
     let mode = if scratch || chat || env == "local" { "local" } else { "worktree" };
     let wt = if scratch { format!("{root}/{th}") }
         else if chat { if f.chats_root.is_empty() { format!("chats/{th}") } else { format!("{}/{th}", f.chats_root) } }
         else { String::new() };
     let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":project,"title":title,"env":mode,"branch":"","worktree":wt,"provider":provider,"model":model,"at":at})];
-    ev.extend(account_created(f, &th, &provider, at)); // Accounts.created: the binding follows the thread
+    if let Some(c) = choice { ev.push(c.event(&th, at)) }
+    else { ev.extend(account_created(f, &th, &provider, at)); }
     if !key.is_empty() || parent.is_empty() {} else {
         ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":at}));
         ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":at}));

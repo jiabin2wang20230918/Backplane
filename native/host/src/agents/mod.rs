@@ -75,7 +75,7 @@ pub enum Cmd {
     /// The person answered an ask a driver's process made (providers::AskInfo).
     Answer { ask: String, answer: String },
     /// AgentStop: end the thread's agent process in any state, no events.
-    Stop { cancel_questions: bool, reply: oneshot::Sender<()> },
+    Stop { profile: Option<String>, cancel_questions: bool, reply: oneshot::Sender<()> },
     /// Wt.start: queued text runs as one turn (the caller logged the queue events it owns).
     StartQueued { text: String, taken: bool, reply: oneshot::Sender<Result<(), String>> },
     /// Steer.go: a running non-Claude turn stops and starts again with the text; Claude takes it in place.
@@ -179,7 +179,7 @@ impl Agents {
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
         if no_dir && !crate::copy::on() { tokio::task::spawn_blocking(|| { let _ = proc::search_dirs(); }); } // the login shell's PATH is read now, off the workers, not inside the person's first send
         crate::startup::mark("agents: world loaded");
-        let _ = ag.accounts_mgr(); // the account manager before any turn is carried on (see ACCOUNTS_WAIT)
+        let _ = ag.accounts_mgr().agents.set(Arc::downgrade(&ag)); // the account manager before any turn is carried on (see ACCOUNTS_WAIT)
         {
             let a = ag.clone();
             crate::ckpt::register(move |store| {
@@ -510,16 +510,19 @@ impl Agents {
     async fn healthy(&self, thread: &str) { if !crate::copy::person_turn_allowed() { crate::settings::driver::preflight(&self.hub, thread).await } }
     pub async fn stop(self: &Arc<Self>, thread: &str) -> Result<(), String> {
         self.ends_of(thread).stop_waiting(); // a start waiting for the pre-turn snapshot or earlier turn's checkpoint gives up now
-        self.stop_process(thread, true).await
+        self.stop_process(thread, true, None).await
     }
     /// Retiring an idle process or replacing a failed connection is independent
     /// of any human decision still pending on the thread.
     pub(crate) async fn retire_process(self: &Arc<Self>, thread: &str) -> Result<(), String> {
-        self.stop_process(thread, false).await
+        self.stop_process(thread, false, None).await
     }
-    async fn stop_process(self: &Arc<Self>, thread: &str, cancel_questions: bool) -> Result<(), String> {
+    pub(crate) async fn stop_profile(self: &Arc<Self>, thread: &str, profile: &str) -> Result<(), String> {
+        self.stop_process(thread, true, Some(profile.into())).await
+    }
+    async fn stop_process(self: &Arc<Self>, thread: &str, cancel_questions: bool, profile: Option<String>) -> Result<(), String> {
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::Stop { cancel_questions, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.map_err(|_| "the thread's agent stopped".to_string())
+        tx.try_send(Cmd::Stop { profile, cancel_questions, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.map_err(|_| "the thread's agent stopped".to_string())
     }
     /// Wt.start / Hub.resume: an idle thread's queued `text` runs as one turn (QueueTaken, TurnChanged running). The CALLER decides that it may (Config.held, Queue.waiting)
     /// and logs the queue events it owns; this does not check them. Not a client method: it logs no message.
@@ -1572,7 +1575,13 @@ impl Actor {
                 if r.is_ok() { let id = bg::clean(&id); if !self.task_stops.iter().any(|(x, _)| *x == id) { self.task_stops.push((id, Instant::now() + interrupt_grace())) } }
                 let _ = reply.send(r);
             }
-            Cmd::Stop { cancel_questions, reply } => { if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
+            Cmd::Stop { profile, cancel_questions, reply } => {
+                // Check inside the actor in case a different account took over while queued.
+                if profile.is_some() && self.ag.accounts.get().and_then(|a| a.runs_on(&self.th)) != profile {
+                    let _ = reply.send(());
+                    return;
+                }
+                if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
             Cmd::StartQueued { text, taken, reply } => { self.early = Some(reply); let r = self.start_queued(text, taken).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::WakeRide { id, text, mode, epoch, reply } => {
                 if epoch.is_some_and(|e| e != self.hist_ends.stop_gen()) {
@@ -2391,9 +2400,9 @@ impl Actor {
         let (on_fallback, current) = (rec.is_object(), rec["id"].as_str().unwrap_or("").to_string());
         let e = match own {
             Ok(plan) => {
-                if !on_fallback { return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th), id.to_string())), None)) }
+                if !on_fallback { return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th)?, id.to_string())), None)) }
                 let _ = hub.commit_many(&[set(fb_key, String::new(), now_s())]).await; // back on its own account, in its own session
-                return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th), id.to_string())), Some(rec["session"].as_str().unwrap_or("").to_string())))
+                return Ok((Some((plan, ah::Busy::for_thread(mgr, id, &self.th)?, id.to_string())), Some(rec["session"].as_str().unwrap_or("").to_string())))
             }
             Err(e) => e,
         };
@@ -2410,7 +2419,7 @@ impl Actor {
                 let session = session_for(&oid);
                 let _ = hub.commit_many(&[set(fb_key, json!({"id":oid,"epoch":oepoch,"from":id,"session":own_session}).to_string(), now_s())]).await;
                 if session.is_some() { self.account_note("info", format!("Started on {}: {n} cannot start a turn now ({e})", if olabel.is_empty() { "another account" } else { &olabel })).await; }
-                return Ok((Some((plan, ah::Busy::for_thread(mgr, &oid, &self.th), oid)), session))
+                return Ok((Some((plan, ah::Busy::for_thread(mgr, &oid, &self.th)?, oid)), session))
             }
         }
         if !mgr.default_login(provider).await { return Err(e) }

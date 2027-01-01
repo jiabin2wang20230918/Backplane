@@ -16,6 +16,14 @@ Delete account in Settings → Agents removes a saved profile and its local sign
 
 Use the Account chip beside the model to select between turns. Selection saves the old native session under its profile/generation, restores only the selected account's session, and hands over unseen recent conversation with an earlier-history pointer, which goes with the thread's next message. An active turn must finish or be stopped before a manual selection.
 
+## TokenLink
+
+Open the enterprise page on the local hub to sign in or refresh. Backplane reuses the active dedicated key named `Backplane` or creates it without a separate quota or expiry. The account balance still limits usage. Resolve a disabled or expired key in TokenLink before refreshing. Refresh after installing another CLI to add its gateway.
+
+For new conversations, an installed preferred agent outside Claude and Codex keeps its place. Otherwise Backplane checks local logins and connected named accounts, starting with the preferred CLI. Only when both CLIs are confirmed signed out or absent can a connected managed gateway supply the account and model. This choice applies to that conversation alone. Existing conversations keep their bindings, including empty ones. Running out of local quota never switches a turn to a metered gateway. Use the account menu to switch manually.
+
+Signing out stops processes on managed profiles and removes those profiles and their local vault entries. A locked vault leaves cleanup pending until the next startup or refresh. The remote key remains available for reuse.
+
 ## When an account runs out
 
 A usage limit or a failed login in a running turn (a provider's own error envelope, a rejected `rate_limit_event`, or what the process left on stderr when it ended with no result; never ordinary text) moves the thread to another connected account of the same provider and starts the turn again. This holds for an explicitly selected account too: the person's pick stays the thread's pin and is where it returns.

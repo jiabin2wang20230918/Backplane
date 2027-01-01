@@ -444,7 +444,10 @@ pub struct Busy(Arc<Accounts>, String, Option<(String, u64)>);
 impl Busy {
     pub fn new(m: Arc<Accounts>, id: &str) -> Busy { m.child_started(id); Busy(m, id.to_string(), None) }
     /// Also records that thread `th`'s process runs on it (`Accounts::runs_on`), which the retire watch below asks before it interrupts a turn.
-    pub fn for_thread(m: Arc<Accounts>, id: &str, th: &str) -> Busy { m.child_started(id); let t = m.run_on(th, id); Busy(m, id.to_string(), Some((th.to_string(), t))) }
+    pub fn for_thread(m: Arc<Accounts>, id: &str, th: &str) -> Result<Busy, String> {
+        let t = m.run_on(th, id)?;
+        Ok(Busy(m, id.to_string(), Some((th.to_string(), t))))
+    }
 }
 impl Drop for Busy { fn drop(&mut self) { self.0.child_ended(&self.1); if let Some((th, t)) = &self.2 { self.0.run_off(th, *t) } } }
 
@@ -569,6 +572,7 @@ pub fn manager(hub: &Arc<Hub>, cli: crate::agents::proc::Cli) -> Arc<Accounts> {
 /// `start` with the provider CLIs found by `cli` (a test gives it a folder of stand-ins).
 pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents::proc::Cli) -> Arc<Accounts> {
     let mgr = manager(hub, cli);
+    if !crate::copy::on() { crate::enterprise::tokenlink_models::retry_cleanup(hub.cfg.home.clone(), mgr.clone()); }
     LIVE.lock().unwrap().retain(|(h, w)| w.strong_count() > 0 && h != &hub.cfg.home); LIVE.lock().unwrap().push((hub.cfg.home.clone(), Arc::downgrade(&mgr)));
     if let Some(a) = &agents { let _ = a.accounts.set(mgr.clone()); } // the agents' start overran its budget: they take the same manager from the hub when they get to it
     hub.register_rpc(Arc::new(AccountsRpc::new(mgr.clone())));

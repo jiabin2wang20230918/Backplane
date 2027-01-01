@@ -233,7 +233,7 @@ impl Bots {
             let bind_ops = w.ops_with(uid, now, &[b_bind(&w.me(), &bot, &th, &name)]);
             (bot, th, ev, bind_ops)
         };
-        let mut ev = self.accounts_created(ev).await;
+        let mut ev = self.bot_accounts(ev, &Value::Null).await;
         ev.extend(bind_ops);
         let r = self.hub.commit_many(&ev).await;
         drop(_tx);

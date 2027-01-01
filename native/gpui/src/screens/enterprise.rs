@@ -14,6 +14,15 @@ pub struct Enterprise {
     browser: Option<Entity<crate::viewers::cef_page::CefPage>>,
 }
 
+fn sync_error(view: &Value) -> Option<&'static str> {
+    match view["syncError"].as_str()? {
+        "" => None,
+        "disabled" => Some("tokenlink.disabled"),
+        "missing" => Some("tokenlink.missing"),
+        _ => Some("tokenlink.sync"),
+    }
+}
+
 fn ask(this: &mut Backplane, params: Value) {
     let state = &mut this.screens.acct.enterprise;
     state.error.clear();
@@ -120,9 +129,24 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, state: &Enterprise) -> 
                 cx.notify();
             }))).child(div().w_full().h(px(620.)).flex_none().child(page.clone())).into_any_element()];
     }
+    if state.view["cleanupPending"] == true {
+        card = card.child(t("tokenlink.cleanup"));
+    }
     if state.busy {
         card = card.child(t("tokenlink.working"));
     } else if is_connected(&state.view) {
+        card = card.child(t("tokenlink.priority"));
+        for (provider, label) in [("claude", "Claude Code"), ("codex", "Codex")] {
+            if let Some(n) = state.view["models"][provider].as_u64() {
+                card = card.child(format!("{label} · {} {n}", t("tokenlink.models")));
+            }
+        }
+        if let Some(quota) = state.view["quota"].as_i64() {
+            card = card.child(format!("{} {quota}", t("tokenlink.quota")));
+        }
+        if let Some(key) = sync_error(&state.view) {
+            card = card.child(div().text_color(color("bad")).child(t(key)));
+        }
         card = card.child(div().flex().items_center().gap_2()
             .child(div().flex_1().min_w_0().truncate().child(string(&state.view, "name")))
             .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, open_page))
@@ -516,6 +540,14 @@ pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
 
 #[cfg(test)]
 mod tests {
+    use super::sync_error;
+    #[test]
+    fn tokenlink_errors_use_local_messages() {
+        assert_eq!(sync_error(&json!({"syncError":"disabled"})), Some("tokenlink.disabled"));
+        assert_eq!(sync_error(&json!({"syncError":"unexpected"})), Some("tokenlink.sync"));
+        assert_eq!(sync_error(&json!({})), None);
+    }
+
     use super::*;
     use core::prelude::v1::test;
 

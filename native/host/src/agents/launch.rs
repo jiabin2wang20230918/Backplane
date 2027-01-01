@@ -28,7 +28,12 @@ impl Agents {
         if !parent.is_empty() { let ok = caller.as_ref().map_or(false, |c| !c.archived && !c.deleted && c.project == proj); if !ok { return fail("A subthread needs its launcher in the same project (maximum depth 64). Use subthread false only for an explicitly requested top-level conversation.") } }
         if !parent.is_empty() && !self.world().await.tree_chain_ok(&parent) { return fail("A subthread needs its launcher in the same project (maximum depth 64). Use subthread false only for an explicitly requested top-level conversation.") } // ST.Tree.chain
         if prompt.trim().is_empty() { return fail("a prompt is needed") }
-        let default_prov = crate::settings::models::default_now(&default_prov, &self.world().await.setting("accounts.inventory").to_string());
+        let (choice, default_prov) = {
+            let w = self.world().await;
+            let choice = crate::settings::models::new_choice(&self.hub, &default_prov, a, |k| w.setting(k).to_string());
+            let provider = choice.as_ref().map(|c| c.provider.clone()).unwrap_or_else(|| crate::settings::models::default_now(&default_prov, &w.setting("accounts.inventory")));
+            (choice, provider)
+        };
         let default_prov = if default_prov.is_empty() { "claude".to_string() } else { default_prov };
         // an account names its provider: an account of another one than asked for is refused, and with none asked for it decides
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { default_prov.clone() } } else { s(a, "provider").to_string() };
@@ -36,13 +41,20 @@ impl Agents {
         let provider = chosen.as_ref().map(|c| c.provider.clone()).unwrap_or(if asked.is_empty() { default_prov.clone() } else { asked });
         let raw_model = if !s(a, "model").is_empty() { s(a, "model").to_string() } else if s(a, "provider").is_empty() && provider == default_prov { default_model } else { String::new() };
         if provider != "claude" && super::providers::driver(&provider).is_none() { return (false, self.launch_error(a, &provider, format!("{provider} threads are not run by this hub")).await) }
+        let detected = crate::settings::models::info_value();
+        let catalog = choice.as_ref().filter(|c| !c.catalog.is_empty()).map(|c| crate::present::keys::with_catalog(&detected, &provider, &c.catalog));
+        let info = catalog.as_ref().unwrap_or(&detected);
         // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
         let (raw_model, effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
-            match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
+            match crate::settings::model_find::resolve(info, &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
                 Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return (false, self.launch_error(a, &provider, e).await) } };
-        let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
+        let model = choice.as_ref().map_or_else(|| crate::settings::models::sanitize_model_now(&provider, &raw_model),
+            |c| c.model(if s(a,"model").is_empty() { "" } else { &raw_model }, &raw_model));
+        let chosen = chosen.or_else(|| choice.as_ref().map(|c| super::account_tools::Chosen {
+            provider: c.provider.clone(), id: c.id.clone(), epoch: c.epoch, label: c.label.clone()
+        }));
         if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
-        let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
+        let speed = match super::speed::arg(info, &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
         let (now, report) = (now_s(), a.get("report").and_then(Value::as_bool).unwrap_or(true));
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
@@ -50,7 +62,8 @@ impl Agents {
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };
         let by = if caller.is_some() || far_by { thread.to_string() } else { String::new() }; // Mcp.launch.go: the launcher, parent or not
         let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":proj,"title":title,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now})];
-        ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
+        if let Some(c) = choice { ev.push(c.event(&th, now)) }
+        else { ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await); }
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }

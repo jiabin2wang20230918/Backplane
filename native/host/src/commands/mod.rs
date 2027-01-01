@@ -232,6 +232,9 @@ impl RpcHandler for Commands {
                 }
             }
             f.default_agent = crate::settings::models::live().then(|| crate::settings::models::default_now(f.setting("agent.provider"), f.setting("accounts.inventory")));
+            f.new_choice = if create_in.is_some() || matches!(method, "thread.create" | "project.start") {
+                crate::settings::models::new_choice(hub, f.setting("agent.provider"), p, |k| f.setting(k).into())
+            } else { None };
             f.chats_root = hub.cfg.home.join("chats").to_string_lossy().into_owned();
             f.alloc = Some(hub.alloc_n(4) as usize); // p<at>-<n>, t<at>-<n+1>, g<at>-<n+3>: a number no other request shares
             if let Some(root) = create_in {

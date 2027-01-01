@@ -156,6 +156,7 @@ pub fn default_now(chosen: &str, inventory: &str) -> String {
     default_agent(chosen, &info_value(), &connected(inventory))
 }
 
+pub(crate) use crate::enterprise::tokenlink_models::{choice as new_choice, Choice};
 pub use super::favorites::*;
 
 /// Enrich persisted favorite `(provider, model)` entries against `info` for `thread.picker`.
