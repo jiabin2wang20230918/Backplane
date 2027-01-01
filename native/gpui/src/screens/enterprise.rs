@@ -1,61 +1,144 @@
-//! Backplane Cloud / Enterprise sign-in card in Settings → Accounts.
-//!
-//! Talks to the hub's `enterprise` RPC (never receives or stores the raw token).
-//! Browser sign-in uses PKCE S256 with a loopback `127.0.0.1` callback (`/oauth/enterprise`),
-//! catching the redirect and handing the callback URL to the hub to exchange and write
-//! `<home>/secrets/enterprise.json` (`0600`).
 use super::accounts::button;
-use super::composer::{Composer, ComposerEvent};
 use super::settings::Secret;
-use crate::{hub::Command, i18n::{t, trs}, string, theme, Backplane};
+use crate::{hub::Command, i18n::t, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
-pub const PATH: &str = "/oauth/enterprise";
 
 #[derive(Default)]
 pub struct Enterprise {
-    /// Latest status view from the hub (never contains a bearer token).
-    pub view: Value,
-    /// Last error notice shown in the card.
-    pub error: String,
-    /// Last info/success notice shown in the card.
-    pub info: String,
-    /// Sign-in attempt whose browser URL was already opened.
-    pub opened: String,
-    /// True after the user pressed "Sign in with Browser" until the browser opens.
-    pub want_open: bool,
-    /// Whether the "Advanced / Use API token" section is expanded.
-    pub show_token: bool,
-    /// Two-step confirmation for Sign out.
-    pub armed_signout: bool,
-    /// True while a sync_now or set_token request is in flight.
-    pub busy_action: bool,
-    /// Stops the local loopback listener when sign-in finishes or is cancelled.
-    pub stop: Option<Arc<AtomicBool>>,
-    pub url_input: Option<Entity<Composer>>,
-    pub org_input: Option<Entity<Composer>>,
-    pub token_input: Option<Entity<Composer>>,
-    pub paste_input: Option<Entity<Composer>>,
+    view: Value,
+    error: String,
+    busy: bool,
+    remote: bool,
+    #[cfg(feature = "cef")]
+    browser: Option<Entity<crate::viewers::cef_page::CefPage>>,
 }
 
-// ---- pure helpers ----------------------------------------------------------------------------------------------------------------------------------
+fn ask(this: &mut Backplane, params: Value) {
+    let state = &mut this.screens.acct.enterprise;
+    state.error.clear();
+    state.busy = true;
+    if this.tx.try_send(Command::Rpc("enterprise".into(), Secret(params), "enterprise")).is_err() {
+        state.busy = false;
+        state.error = t("enterprise.err.hub.unreachable");
+    }
+}
 
-pub fn redirect_for(port: u16) -> String { format!("http://127.0.0.1:{port}{PATH}") }
+pub fn refresh_status(this: &mut Backplane) {
+    ask(this, json!({"op":"tokenlink_status"}));
+}
 
-pub fn request_target(head: &str) -> Option<String> {
-    let line = head.lines().next()?;
-    let mut p = line.split(' ');
-    let (method, target, version) = (p.next()?, p.next()?, p.next()?);
-    if p.next().is_some() || !version.starts_with("HTTP/1.") { return None }
-    if target.len() > 8000 || target.chars().any(|c| c.is_whitespace() || c.is_control()) { return None }
-    let (path, query) = target.split_once('?')?;
-    (method == "GET" && path == PATH && !query.is_empty()).then(|| target.to_string())
+pub fn open_page(this: &mut Backplane, _cx: &mut Context<Backplane>) {
+    if !this.screens.acct.enterprise.busy {
+        ask(this, json!({"op":"tokenlink_refresh"}));
+    }
+}
+
+pub fn changed(this: &mut Backplane) {
+    if !this.screens.acct.enterprise.busy { refresh_status(this); }
+}
+
+pub fn got(this: &mut Backplane, view: Value, cx: &mut Context<Backplane>) {
+    let state = &mut this.screens.acct.enterprise;
+    state.busy = false;
+    if view["provider"] == "tokenlink" {
+        state.remote = false;
+        state.view = view;
+        state.error.clear();
+    } else {
+        state.error = t("tokenlink.failed");
+    }
+    cx.notify();
+}
+
+pub fn done(this: &mut Backplane, ok: bool, why: &str) {
+    if !ok {
+        let state = &mut this.screens.acct.enterprise;
+        state.busy = false;
+        state.remote = why == "tokenlink.local";
+        if state.remote {
+            state.view = Value::Null;
+            #[cfg(feature = "cef")]
+            { state.browser = None; }
+        }
+        state.error = if state.remote { t("tokenlink.local") } else { t("tokenlink.failed") };
+    }
+}
+
+#[cfg(feature = "cef")]
+fn start(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    use crate::viewers::cef_page::{CefPage, engine_port};
+    let state = &mut this.screens.acct.enterprise;
+    state.error.clear();
+    if engine_port().is_err() {
+        state.error = t("tokenlink.unavailable");
+        cx.notify();
+        return;
+    }
+    let browser = cx.new(|cx| CefPage::login(cx, this.tx.clone()));
+    let attempt = browser.entity_id();
+    state.browser = Some(browser);
+    cx.notify();
+    cx.spawn(async move |weak, cx| {
+        let (sender, receiver) = async_channel::bounded(1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            if weak.update(cx, |this, cx| {
+                let state = &mut this.screens.acct.enterprise;
+                let Some(page) = &state.browser else { return false };
+                if page.entity_id() != attempt { return false; }
+                if let Ok(refresh) = receiver.try_recv() {
+                    state.browser = None;
+                    ask(this, json!({"op":"tokenlink_login", "refresh":refresh}));
+                } else if std::time::Instant::now() >= deadline || !page.read(cx).poll_login(sender.clone()) {
+                    state.browser = None;
+                    state.error = t("tokenlink.failed");
+                } else {
+                    return true;
+                }
+                cx.notify();
+                false
+            }).ok() != Some(true) { break; }
+        }
+    }).detach();
+}
+
+pub fn section(cx: &mut Context<Backplane>, light: bool, state: &Enterprise) -> Vec<AnyElement> {
+    let color = |name: &str| theme::color(light, name);
+    let mut card = div().id("enterprise-card").mb_2().p_4().bg(color("panel"))
+        .border_1().border_color(color("line")).flex().flex_col().gap_3()
+        .child(div().text_color(color("text")).child(t("tokenlink.title")));
+    if !state.error.is_empty() {
+        card = card.child(div().text_color(color("bad")).child(state.error.clone()));
+    }
+    #[cfg(feature = "cef")]
+    if let Some(page) = &state.browser {
+        return vec![card.child(div().flex().items_center().gap_2().child(t("tokenlink.verify"))
+            .child(button(cx, light, "ent-cancel".into(), &t("enterprise.cancel"), false, false, |this, cx| {
+                this.screens.acct.enterprise.browser = None;
+                cx.notify();
+            }))).child(div().w_full().h(px(620.)).flex_none().child(page.clone())).into_any_element()];
+    }
+    if state.busy {
+        card = card.child(t("tokenlink.working"));
+    } else if is_connected(&state.view) {
+        card = card.child(div().flex().items_center().gap_2()
+            .child(div().flex_1().min_w_0().truncate().child(string(&state.view, "name")))
+            .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, open_page))
+            .child(button(cx, light, "ent-signout".into(), &t("enterprise.signout"), false, true, |this, cx| {
+                ask(this, json!({"op":"tokenlink_logout"}));
+                cx.notify();
+            })));
+    } else {
+        #[cfg(feature = "cef")]
+        if !state.remote {
+            card = card.child(div().flex().child(button(cx, light, "ent-signin-browser".into(), &t("tokenlink.signin"), true, false, start)));
+        }
+    }
+    #[cfg(not(feature = "cef"))]
+    { card = card.child(t("tokenlink.unavailable")); }
+    vec![card.into_any_element()]
 }
 
 /// Strict client-side guard for Enterprise OAuth / sign-in URLs before handing to the OS browser.
@@ -86,36 +169,7 @@ pub fn is_safe_auth_url(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-pub fn host_ok(head: &str, port: u16) -> bool {
-    let host = head.lines().skip(1).find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("host").then(|| v.trim().to_string())
-    });
-    matches!(host, Some(h) if h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"))
-}
-
-pub fn caught(port: u16, target: &str) -> Option<String> {
-    let (_, q) = target.split_once('?')?;
-    Some(format!("{}?{q}", redirect_for(port)))
-}
-
-pub fn classify(head: &str, port: u16) -> Option<String> {
-    if !host_ok(head, port) { return None }
-    caught(port, &request_target(head)?)
-}
-
 pub fn is_connected(v: &Value) -> bool { v["connected"] == true }
-pub fn is_signin_busy(v: &Value) -> bool { v["signin"]["busy"] == true }
-
-pub fn status_badge(v: &Value) -> (&'static str, &'static str) {
-    if !is_connected(v) { return ("enterprise.status.disconnected", "faint") }
-    match v["connection_status"].as_str().unwrap_or("connected") {
-        "expired" => ("enterprise.status.expired", "bad"),
-        "error" => ("enterprise.status.error", "warn"),
-        _ => ("enterprise.status.connected", "ok"),
-    }
-}
-
 /// Seat tier pill `(i18n_key, color_token)` when connected and seat tier is known.
 pub fn seat_tier_badge(v: &Value) -> Option<(&'static str, &'static str)> {
     if !is_connected(v) { return None }
@@ -413,51 +467,6 @@ pub fn cloud_progress_view(cp: &Value) -> Option<CloudProgressView> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteHubDisplay {
-    pub label: String,
-    pub status_text: String,
-    pub line: String,
-    pub tone: &'static str,
-    pub vm_id: String,
-    pub can_wake: bool,
-    pub is_sleeping: bool,
-    pub is_busy: bool,
-}
-
-/// Pure status view for the Cloud Hub / Cloud VM, including sleeping (wake-on-open) and booting states.
-pub fn remote_hub_display(v: &Value) -> Option<RemoteHubDisplay> {
-    let rh = &v["remote_hub"];
-    if rh["configured"] != true { return None }
-    let raw_label = clean_no_boat(rh["label"].as_str().unwrap_or(""));
-    let name = if raw_label.is_empty() { t("enterprise.remote.cloud.vm") } else { raw_label };
-    let status = string(rh, "status");
-    let url = string(rh, "url");
-    let vm_id = string(rh, "vm_id");
-    let vm_id = if vm_id.is_empty() { string(rh, "id") } else { vm_id };
-
-    let (status_text, tone, can_wake, is_sleeping, is_busy) = match status.as_str() {
-        "up" | "online" | "running" | "ready" => (t("enterprise.remote.online"), "ok", false, false, false),
-        "sleeping" | "stopped" | "suspended" | "paused" => (t("cloud.onboard.sleeping"), "dim", true, true, false),
-        "waking" | "starting" | "booting" => (t("cloud.onboard.waking"), "accent", false, false, true),
-        "creating" | "provisioning" => (t("cloud.onboard.creating"), "accent", false, false, true),
-        "pairing" => (t("cloud.onboard.pairing"), "accent", false, false, true),
-        "down" | "offline" => (t("enterprise.remote.offline"), "warn", true, false, false),
-        "error" | "failed" => (t("cloud.onboard.attention"), "bad", true, false, false),
-        _ => (t("enterprise.remote.configured"), "dim", false, false, false),
-    };
-    let line = if url.is_empty() {
-        format!("{name}: {status_text}") // i18n-ok: combines hub label with localized status
-    } else {
-        format!("{name} ({status_text}) — {url}") // i18n-ok: combines hub label, localized status, and URL
-    };
-    Some(RemoteHubDisplay { label: name, status_text, line, tone, vm_id, can_wake, is_sleeping, is_busy })
-}
-
-pub fn remote_hub_line(v: &Value) -> Option<String> {
-    remote_hub_display(v).map(|d| d.line)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutolinkDisplay {
     pub line: String,
     pub tone: &'static str,
@@ -505,689 +514,10 @@ pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
     Some(AutolinkDisplay { line, tone, can_reconnect, is_unlinked, can_unlink })
 }
 
-pub fn backup_line(v: &Value) -> String {
-    let b = &v["backup"];
-    if !b.is_object() { return t("enterprise.sync.never") }
-    let err = string(b, "error");
-    if !err.is_empty() { return trs(&err) }
-    let sent = b["sent"].as_u64().unwrap_or(0);
-    let restored = b["restored"].as_u64().unwrap_or(0);
-    format!("{} ({} / {})", t("enterprise.sync.synced"), sent, restored)
-}
-
-// ---- loopback listener -----------------------------------------------------------------------------------------------------------------------------
-
-/* i18n-ok: HTTP response text for local loopback callback */ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Signed in</title><body style=\"font:16px system-ui,sans-serif;margin:3em\">Signed in to Backplane Cloud. You can close this tab.</body>";
-fn answer(mut s: TcpStream, status: &str, body: &str) {
-    /* i18n-ok: HTTP response header */ let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n{body}", body.len());
-}
-
-fn serve_one(mut s: TcpStream, port: u16) -> Option<String> {
-    let _ = s.set_nonblocking(false);
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-        match s.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    match classify(&String::from_utf8_lossy(&buf), port) {
-        /* i18n-ok: HTTP status */ Some(url) => { answer(s, "200 OK", PAGE); Some(url) }
-        /* i18n-ok: HTTP status */ None => { answer(s, "404 Not Found", "Not found"); None }
-    }
-}
-
-fn listen(l: TcpListener, port: u16, stop: Arc<AtomicBool>, tx: async_channel::Sender<String>) {
-    let _ = l.set_nonblocking(true);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15 * 60);
-    while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < end {
-        match l.accept() {
-            Ok((s, _)) => if let Some(url) = serve_one(s, port) { let _ = tx.send_blocking(url); return },
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
-        }
-    }
-}
-
-// ---- hub requests & events -------------------------------------------------------------------------------------------------------------------------
-
-pub fn ask(this: &mut Backplane, params: Value) {
-    if this.tx.try_send(Command::Rpc("enterprise".into(), Secret(params), "enterprise")).is_err() {
-        this.screens.acct.enterprise.error = t("enterprise.err.hub.unreachable");
-    }
-}
-
-pub fn refresh_status(this: &mut Backplane) { ask(this, json!({"op": "status"})) }
-fn stop_listener(e: &mut Enterprise) { if let Some(s) = e.stop.take() { s.store(true, Ordering::Relaxed) } }
-
-pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    ensure_inputs(this, cx);
-    this.screens.acct.enterprise.armed_signout = false;
-    this.screens.acct.enterprise.error.clear();
-    refresh_status(this);
-}
-
-fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let e = &mut this.screens.acct.enterprise;
-    if e.url_input.is_none() {
-        let input = cx.new(|cx| {
-            let mut c = Composer::one_row(cx, "AskInput");
-            c.set_placeholder(DEFAULT_URL);
-            c
-        });
-        input.update(cx, |i, cx| i.set(DEFAULT_URL.to_string(), cx));
-        e.url_input = Some(input);
-    }
-    if e.org_input.is_none() {
-        let input = cx.new(|cx| {
-            let mut c = Composer::one_row(cx, "AskInput");
-            c.set_placeholder(&t("enterprise.org.placeholder"));
-            c
-        });
-        e.org_input = Some(input);
-    }
-    if e.token_input.is_none() {
-        let input = cx.new(|cx| {
-            let mut c = Composer::one_row(cx, "AskInput");
-            c.set_placeholder(&t("enterprise.token.placeholder"));
-            c.masked = true;
-            c
-        });
-        cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| {
-            if matches!(ev, ComposerEvent::Submit) { submit_token(this, cx); }
-        }).detach();
-        e.token_input = Some(input);
-    }
-    if e.paste_input.is_none() {
-        let input = cx.new(|cx| {
-            let mut c = Composer::one_row(cx, "AskInput");
-            c.set_placeholder(&t("enterprise.paste.placeholder"));
-            c.masked = true;
-            c
-        });
-        cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| {
-            if matches!(ev, ComposerEvent::Submit) { submit_paste(this, cx); }
-        }).detach();
-        e.paste_input = Some(input);
-    }
-}
-
-fn read_url_org(this: &Backplane, cx: &Context<Backplane>) -> (String, String) {
-    let e = &this.screens.acct.enterprise;
-    let url = e.url_input.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_else(|| DEFAULT_URL.into());
-    let org = e.org_input.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_default();
-    (url.trim().to_string(), org.trim().to_string())
-}
-
-fn start_browser_signin(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    stop_listener(&mut this.screens.acct.enterprise);
-    let (url, org) = read_url_org(this, cx);
-    let e = &mut this.screens.acct.enterprise;
-    e.error.clear();
-    e.info.clear();
-    e.opened.clear();
-    e.want_open = true;
-
-    let mut params = json!({"op": "begin", "url": url, "org_slug": org});
-    if let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) {
-        let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
-        if port > 0 {
-            let stop = Arc::new(AtomicBool::new(false));
-            e.stop = Some(stop.clone());
-            let (tx, rx) = async_channel::bounded::<String>(1);
-            std::thread::spawn(move || listen(listener, port, stop, tx));
-            cx.spawn(async move |me, cx| {
-                if let Ok(cb_url) = rx.recv().await {
-                    let _ = me.update(cx, |this, cx| {
-                        send_callback(this, &cb_url);
-                        cx.notify();
-                    });
-                }
-            }).detach();
-            params["redirect"] = json!(redirect_for(port));
-        }
-    }
-    ask(this, params);
-}
-
-fn send_callback(this: &mut Backplane, code_url: &str) {
-    let attempt = string(&this.screens.acct.enterprise.view["signin"], "attempt");
-    ask(this, json!({"op": "finish", "attempt": attempt, "code": code_url}));
-}
-
-fn submit_paste(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let Some(input) = this.screens.acct.enterprise.paste_input.clone() else { return };
-    let text = input.read(cx).content.to_string();
-    if text.trim().is_empty() {
-        this.screens.acct.enterprise.error = t("enterprise.paste.placeholder");
-        cx.notify();
-        return;
-    }
-    send_callback(this, text.trim());
-    input.update(cx, |i, cx| i.set(String::new(), cx));
-}
-
-fn submit_token(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let (url, org) = read_url_org(this, cx);
-    let Some(input) = this.screens.acct.enterprise.token_input.clone() else { return };
-    let token = input.read(cx).content.to_string();
-    if token.trim().is_empty() {
-        this.screens.acct.enterprise.error = t("enterprise.token.empty");
-        cx.notify();
-        return;
-    }
-    this.screens.acct.enterprise.error.clear();
-    this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
-    ask(this, json!({"op": "set_token", "url": url, "org_slug": org, "token": token.trim()}));
-    input.update(cx, |i, cx| i.set(String::new(), cx));
-    cx.notify();
-}
-
-fn cancel_signin(this: &mut Backplane) {
-    let attempt = string(&this.screens.acct.enterprise.view["signin"], "attempt");
-    stop_listener(&mut this.screens.acct.enterprise);
-    this.screens.acct.enterprise.want_open = false;
-    ask(this, json!({"op": "cancel", "attempt": attempt}));
-}
-
-fn sync_now(this: &mut Backplane) {
-    this.screens.acct.enterprise.error.clear();
-    this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
-    ask(this, json!({"op": "sync_now"}));
-}
-
-fn autolink_reconnect(this: &mut Backplane) {
-    this.screens.acct.enterprise.error.clear();
-    this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
-    ask(this, json!({"op": "autolink_reconnect"}));
-}
-
-fn autolink_unlink(this: &mut Backplane) {
-    this.screens.acct.enterprise.error.clear();
-    this.screens.acct.enterprise.info.clear();
-    this.screens.acct.enterprise.busy_action = true;
-    ask(this, json!({"op": "autolink_unlink"}));
-}
-
-fn press_signout(this: &mut Backplane) {
-    if this.screens.acct.enterprise.armed_signout {
-        this.screens.acct.enterprise.armed_signout = false;
-        this.screens.acct.enterprise.error.clear();
-        this.screens.acct.enterprise.info.clear();
-        ask(this, json!({"op": "sign_out"}));
-    } else {
-        this.screens.acct.enterprise.armed_signout = true;
-    }
-}
-
-pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
-    if !v.is_object() { return }
-    let e = &mut this.screens.acct.enterprise;
-    e.busy_action = false;
-    if v["sync_result"].is_object() {
-        let sent = v["sync_result"]["sent"].as_u64().unwrap_or(0);
-        let restored = v["sync_result"]["restored"].as_u64().unwrap_or(0);
-        e.info = format!("{} ({} / {})", t("enterprise.sync.done"), sent, restored);
-    }
-    let attempt = string(&v["signin"], "attempt");
-    let auth_url = string(&v["signin"], "url");
-    if !attempt.is_empty() && !auth_url.is_empty() && e.opened != attempt && e.want_open && is_signin_busy(&v) {
-        if is_safe_auth_url(&auth_url) {
-            e.opened = attempt;
-            e.want_open = false;
-            cx.open_url(&auth_url);
-        } else {
-            e.want_open = false;
-            e.error = t("cloud.onboard.err.unsafe.url");
-        }
-    }
-    if !is_signin_busy(&v) {
-        stop_listener(e);
-    }
-    if !is_connected(&v) {
-        e.armed_signout = false;
-    }
-    let signin_err = string(&v["signin"], "error");
-    if !signin_err.is_empty() && v["signin"]["status"] == "failed" && e.error.is_empty() {
-        e.error = trs(&signin_err);
-    }
-    let was_revoked = e.view["policy"]["status"].as_str() == Some("revoked");
-    let now_revoked = v["policy"]["status"].as_str() == Some("revoked");
-    if now_revoked && !was_revoked {
-        e.error = t("enterprise.policy.revoked");
-    }
-    e.view = v;
-    cx.notify();
-}
-
-pub fn done(this: &mut Backplane, ok: bool, why: &str) {
-    let e = &mut this.screens.acct.enterprise;
-    e.busy_action = false;
-    if !ok && !why.is_empty() {
-        e.error = trs(why);
-    }
-}
-
-pub fn changed(this: &mut Backplane) {
-    refresh_status(this);
-}
-
-// ---- view ------------------------------------------------------------------------------------------------------------------------------------------
-
-pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec<AnyElement> {
-    let c = |n: &str| theme::color(light, n);
-    let v = &st.view;
-    let connected = is_connected(v);
-    let waiting = is_signin_busy(v);
-    let (badge_key, badge_color) = status_badge(v);
-
-    let mut card = div()
-        .id("enterprise-card")
-        .mb_2()
-        .p_4()
-        .bg(c("panel"))
-        .border_1()
-        .border_color(c("line"))
-        .flex()
-        .flex_col()
-        .gap_3();
-
-    // Header row: title + seat tier pill (when enrolled) + status pill
-    let mut pills = div().flex().items_center().gap_2();
-    if let Some((tier_key, tier_color)) = seat_tier_badge(v) {
-        pills = pills.child(
-            div()
-                .id("ent-seat-tier-badge")
-                .px_2()
-                .py(px(2.))
-                .bg(c("raise"))
-                .border_1()
-                .border_color(c(tier_color))
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c(tier_color))
-                .child(t(tier_key)),
-        );
-    }
-    pills = pills.child(
-        div()
-            .px_2()
-            .py(px(2.))
-            .bg(c("raise"))
-            .border_1()
-            .border_color(c(badge_color))
-            .text_size(crate::scale::tpx(11.))
-            .text_color(c(badge_color))
-            .child(t(badge_key)),
-    );
-    let head = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .text_size(crate::scale::tpx(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c("text"))
-                .child(t("enterprise.title")),
-        )
-        .child(pills);
-    card = card.child(head);
-
-    if !st.error.is_empty() {
-        card = card.child(
-            div()
-                .p_2()
-                .bg(c("raise"))
-                .border_l_2()
-                .border_color(c("bad"))
-                .text_size(crate::scale::tpx(12.))
-                .text_color(c("bad"))
-                .child(st.error.clone()),
-        );
-    }
-    if !st.info.is_empty() {
-        card = card.child(
-            div()
-                .p_2()
-                .bg(c("raise"))
-                .border_l_2()
-                .border_color(c("ok"))
-                .text_size(crate::scale::tpx(12.))
-                .text_color(c("text"))
-                .child(st.info.clone()),
-        );
-    }
-
-    if connected {
-        let email = string(v, "email");
-        let org = string(v, "org_name");
-        let url = string(v, "url");
-        let who = if !email.is_empty() { email } else { url.clone() };
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(div().text_size(crate::scale::tpx(13.)).text_color(c("text")).child(who))
-                .when(!org.is_empty(), |d| {
-                    d.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(format!("{}: {}", t("enterprise.org.label"), org)))
-                })
-                .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(url)),
-        );
-
-        // Settings sync line
-        card = card.child(
-            div()
-                .text_size(crate::scale::tpx(12.))
-                .text_color(c("dim"))
-                .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
-        );
-
-        // Governance / seat-tier / restrictions banner
-        if let Some(pb) = policy_banner(v) {
-            let border_tok = if pb.tone == "bad" || pb.tone == "warn" { pb.tone } else { "line" };
-            let detail_tok = if pb.tone == "bad" || pb.tone == "warn" { pb.tone } else { "dim" };
-            let mut box_div = div()
-                .id("ent-policy-banner")
-                .p_2()
-                .bg(c("raise"))
-                .border_l_2()
-                .border_color(c(border_tok))
-                .flex()
-                .flex_col()
-                .gap(px(2.));
-            if !pb.detail.is_empty() {
-                box_div = box_div.child(
-                    div()
-                        .text_size(crate::scale::tpx(12.))
-                        .text_color(c(detail_tok))
-                        .child(pb.detail),
-                );
-            }
-            for line in pb.restrictions {
-                box_div = box_div.child(
-                    div()
-                        .text_size(crate::scale::tpx(11.))
-                        .text_color(c("dim"))
-                        .child(line),
-                );
-            }
-            card = card.child(box_div);
-        }
-
-        // This desktop's own link: its state, with Unlink and Link / Reconnect among the buttons below
-        let autolink = autolink_display(v);
-        if let Some(ref al) = autolink {
-            let text_tok = if al.tone == "bad" || al.tone == "warn" { al.tone } else { "dim" };
-            card = card.child(
-                div()
-                    .id("ent-autolink-status")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().size(px(7.)).flex_shrink_0().bg(c(al.tone)))
-                    .child(
-                        div()
-                            .text_size(crate::scale::tpx(12.))
-                            .text_color(c(text_tok))
-                            .child(format!("{}: {}", t("enterprise.autolink.label"), al.line)),
-                    ),
-            );
-        }
-
-        // Cloud Hub / Cloud VM status line (if configured), with wake-on-open cue
-        let rh_disp = remote_hub_display(v);
-        if let Some(ref rh) = rh_disp {
-            let text_tok = if rh.tone == "bad" || rh.tone == "warn" || rh.tone == "accent" { rh.tone } else { "dim" };
-            card = card.child(
-                div()
-                    .id("ent-remote-hub-status")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().size(px(7.)).flex_shrink_0().bg(c(rh.tone)))
-                    .child(
-                        div()
-                            .text_size(crate::scale::tpx(12.))
-                            .text_color(c(text_tok))
-                            .child(format!("{}: {}", t("enterprise.remote.label"), rh.line)),
-                    ),
-            );
-        }
-
-        // Live 5-phase Cloud Hub provisioning progress stepper (when hub reports `cloudProgress` or `cloud_progress`)
-        let cp_val = if v["cloudProgress"].is_object() { &v["cloudProgress"] } else { &v["cloud_progress"] };
-        if let Some(cp) = cloud_progress_view(cp_val) {
-            let mut stepper = div()
-                .id("ent-cloud-progress")
-                .p_2()
-                .bg(c("raise"))
-                .border_1()
-                .border_color(c(if cp.is_failed { "bad" } else { "line" }))
-                .flex()
-                .flex_col()
-                .gap_2();
-            let mut row = div().flex().flex_wrap().items_center().gap_2();
-            for step in &cp.steps {
-                let (dot_tok, lbl_tok) = match step.state {
-                    "done" => ("ok", "dim"),
-                    "active" => ("accent", "text"),
-                    "failed" => ("bad", "bad"),
-                    _ => ("line", "faint"),
-                };
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(div().size(px(7.)).flex_shrink_0().bg(c(dot_tok)))
-                        .child(
-                            div()
-                                .text_size(crate::scale::tpx(11.))
-                                .text_color(c(lbl_tok))
-                                .child(t(step.label_key)),
-                        ),
-                );
-            }
-            if !cp.elapsed_label.is_empty() {
-                row = row.child(
-                    div()
-                        .ml_auto()
-                        .text_size(crate::scale::tpx(11.))
-                        .text_color(c("faint"))
-                        .child(cp.elapsed_label.clone()),
-                );
-            }
-            stepper = stepper.child(row);
-            if !cp.error.is_empty() {
-                stepper = stepper.child(
-                    div()
-                        .text_size(crate::scale::tpx(12.))
-                        .text_color(c("bad"))
-                        .child(trs(&cp.error)),
-                );
-            }
-            if cp.can_retry {
-                let act = cp.retry_action.clone();
-                let val = cp.retry_value.clone();
-                stepper = stepper.child(
-                    div().flex().gap_2().child(button(cx, light, "ent-cloud-retry".into(), &t("cloud.onboard.retry"), true, false, move |this, cx| {
-                        let _ = this.tx.try_send(Command::Action(act.clone(), val.clone()));
-                        cx.notify();
-                    })),
-                );
-            }
-            card = card.child(stepper);
-        }
-
-        // Action buttons
-        let signout_label = if st.armed_signout { t("enterprise.signout.confirm") } else { t("enterprise.signout") };
-        let mut btns = div()
-            .pt_1()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(button(cx, light, "ent-sync-now".into(), &t("enterprise.sync.now"), true, false, |this, cx| {
-                sync_now(this);
-                cx.notify();
-            }))
-            .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, |this, cx| {
-                ask(this, json!({"op": "refresh"}));
-                cx.notify();
-            }));
-        if let Some(ref rh) = rh_disp {
-            if rh.can_wake {
-                let wake_lbl = if rh.is_sleeping { t("cloud.onboard.wake") } else { t("cloud.onboard.reconnect") };
-                let vm_id = rh.vm_id.clone();
-                btns = btns.child(button(cx, light, "ent-remote-wake".into(), &wake_lbl, false, false, move |this, cx| {
-                    if !vm_id.is_empty() {
-                        let _ = this.tx.try_send(Command::Action("enterprise-vm-connect".into(), vm_id.clone()));
-                    } else {
-                        ask(this, json!({"op": "refresh"}));
-                    }
-                    cx.notify();
-                }));
-            }
-        }
-        if let Some(ref al) = autolink {
-            if al.can_reconnect {
-                let lbl = t(if al.is_unlinked { "enterprise.autolink.link" } else { "enterprise.autolink.reconnect" });
-                btns = btns.child(button(cx, light, "ent-autolink-reconnect".into(), &lbl, false, false, |this, cx| {
-                    autolink_reconnect(this);
-                    cx.notify();
-                }));
-            }
-            if al.can_unlink {
-                btns = btns.child(button(cx, light, "ent-autolink-unlink".into(), &t("enterprise.autolink.unlink"), false, false, |this, cx| {
-                    autolink_unlink(this);
-                    cx.notify();
-                }));
-            }
-        }
-        btns = btns.child(button(cx, light, "ent-signout".into(), &signout_label, false, st.armed_signout, |this, cx| {
-            press_signout(this);
-            cx.notify();
-        }));
-        card = card.child(btns);
-    } else {
-        card = card.child(
-            div()
-                .text_size(crate::scale::tpx(12.))
-                .text_color(c("dim"))
-                .child(t("enterprise.subtitle")),
-        );
-
-        // Server URL + optional org slug inputs
-        if let Some(url_in) = &st.url_input {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.url.label")))
-                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(url_in.clone())),
-            );
-        }
-        if let Some(org_in) = &st.org_input {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.org.optional")))
-                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(org_in.clone())),
-            );
-        }
-
-        if waiting {
-            let mut wait_box = div()
-                .pt_1()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("enterprise.signin.waiting")));
-            if let Some(paste_in) = &st.paste_input {
-                wait_box = wait_box.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(paste_in.clone()))
-                        .child(button(cx, light, "ent-paste-ok".into(), &t("enterprise.paste.finish"), true, false, |this, cx| submit_paste(this, cx)))
-                        .child(button(cx, light, "ent-cancel".into(), &t("enterprise.cancel"), false, false, |this, cx| {
-                            cancel_signin(this);
-                            cx.notify();
-                        })),
-                );
-            }
-            card = card.child(wait_box);
-        } else {
-            let adv_label = if st.show_token { t("enterprise.token.hide") } else { t("enterprise.token.advanced") };
-            card = card.child(
-                div()
-                    .pt_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(button(cx, light, "ent-signin-browser".into(), &t("enterprise.signin.browser"), true, false, |this, cx| {
-                        start_browser_signin(this, cx);
-                        cx.notify();
-                    }))
-                    .child(button(cx, light, "ent-toggle-token".into(), &adv_label, false, false, |this, cx| {
-                        this.screens.acct.enterprise.show_token = !this.screens.acct.enterprise.show_token;
-                        cx.notify();
-                    })),
-            );
-
-            if st.show_token {
-                if let Some(tok_in) = &st.token_input {
-                    card = card.child(
-                        div()
-                            .pt_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(tok_in.clone()))
-                            .child(button(cx, light, "ent-connect-token".into(), &t("enterprise.token.connect"), false, false, |this, cx| submit_token(this, cx))),
-                    );
-                }
-            }
-        }
-    }
-
-    vec![card.into_any_element()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-
-    #[test]
-    fn loopback_classifier_validates_host_and_path() {
-        let ok = "GET /oauth/enterprise?state=abc&code=t1.xyz HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
-        assert_eq!(classify(ok, 49152), Some("http://127.0.0.1:49152/oauth/enterprise?state=abc&code=t1.xyz".into()));
-
-        let bad_host = "GET /oauth/enterprise?state=abc&code=t1.xyz HTTP/1.1\r\nHost: evil.example:49152\r\n\r\n";
-        assert_eq!(classify(bad_host, 49152), None);
-
-        let bad_path = "GET /other?state=abc&code=t1.xyz HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
-        assert_eq!(classify(bad_path, 49152), None);
-
-        let no_query = "GET /oauth/enterprise HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
-        assert_eq!(classify(no_query, 49152), None);
-
-        let bad_ctrl = "GET /oauth/enterprise?state=a\x00b&code=1 HTTP/1.1\r\nHost: 127.0.0.1:49152\r\n\r\n";
-        assert_eq!(classify(bad_ctrl, 49152), None);
-    }
 
     #[test]
     fn safe_auth_url_enforces_https_or_loopback_and_blocks_userinfo_and_control_chars() {

@@ -11,6 +11,7 @@ use gpui::{prelude::*, *};
 use std::{ops::Range, sync::{Arc, Mutex}};
 
 pub struct CefPage {
+    private_login: bool,
     popup: Option<cef::Popup>,
     tools: Entity<super::browser_tools::BrowserTools>,
     pub header_owner: Option<WeakEntity<crate::Backplane>>,
@@ -38,7 +39,7 @@ impl CefPage {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await; // at most ~60 repaints a second
             }
         }).detach();
-        let mut me = CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
+        let mut me = CefPage { private_login: false, popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
             host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false };
         me
     }
@@ -163,10 +164,26 @@ impl CefPage {
     fn tab(&self) -> Option<&Arc<Tab>> { self.tabs.get(self.active) }
     fn new_tab(&mut self, url: &str, cx: &mut Context<Self>) {
         let (w, h) = self.bounds.lock().unwrap().map(|b| (f32::from(b.size.width) as u32, f32::from(b.size.height) as u32)).unwrap_or((900, 600));
-        let t = Tab::open(url, w, h, 1.0, self.wake.clone(), self.host.flatten());
+        let t = Tab::open(url, w, h, 1.0, self.wake.clone(), self.host.flatten(), self.private_login);
         self.tabs.push(t); self.active = self.tabs.len() - 1; self.image = None; self.bar_text = url.to_string(); self.bar_edit = false; cx.notify();
     }
-    fn rpc(&self, params: serde_json::Value) { let _ = self.hub.try_send(Command::Rpc("bots.browser".into(), Secret(params), "cef")); }
+    pub fn login(cx: &mut Context<Self>, hub: tokio::sync::mpsc::Sender<Command>) -> Self {
+        let tools = cx.new(|cx| super::browser_tools::BrowserTools::new(cx, String::new(), hub.clone()));
+        let mut page = Self::new(cx, String::new(), hub, 0, tools);
+        page.private_login = true;
+        page.host = Some(None);
+        page.taken = true;
+        page.visible = true;
+        page.start = "https://tokenlink.one/sign-in".into();
+        page
+    }
+    pub fn poll_login(&self, sender: async_channel::Sender<String>) -> bool {
+        self.tab().is_none_or(|tab| tab.poll_login(sender))
+    }
+    fn rpc(&self, params: serde_json::Value) {
+        if self.private_login { return; }
+        let _ = self.hub.try_send(Command::Rpc("bots.browser".into(), Secret(params), "cef"));
+    }
     /// Register the engine's CDP endpoint with the hub for this owner (the hub's helper attaches to the tabs named here), again when the tab set changes.
     fn attach(&mut self) {
         let Some(t) = self.tab() else { return };
@@ -268,7 +285,7 @@ impl CefPage {
                 self.stats = (f.w, f.h, f.bgra.chunks(4).step_by(97).filter(|p| p[0] < 240 || p[1] < 240 || p[2] < 240).count()); if let Some(buf) = image::RgbaImage::from_raw(f.w, f.h, f.bgra) { // CEF paints BGRA, which is what gpui's RenderImage holds
                 if let Some(old) = self.image.replace(Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))) { self.retired.push(old); } } }
             if !self.bar_edit { let u = t.st.lock().unwrap().url.clone(); if u != self.bar_text { self.bar_text = u; } }
-            if t.ready() { self.attach(); }
+            if !self.private_login && t.ready() { self.attach(); }
         }
         cx.notify();
     }
@@ -466,7 +483,8 @@ impl Render for CefPage {
                     .flex().items_center().justify_center().child(crate::art::icon("x", 13., c("text")))
                     .on_click(cx.listener(|this, _, _, cx| { this.status.clear(); cx.notify(); }))))
         });
-        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(self.tools.clone()).children(notice)
+        div().id("cef-page").size_full().flex().flex_col().bg(c("bg"))
+            .when(!self.private_login, |page| page.child(header).child(strip).child(self.tools.clone())).children(notice)
             .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus).key_context("CefPage")
                 .child(canvas(move |b, window, _| {
                     *bounds.lock().unwrap() = Some(b);

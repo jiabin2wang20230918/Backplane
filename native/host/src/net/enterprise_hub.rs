@@ -527,6 +527,7 @@ fn read_credentials(home: &Path) -> Result<Option<(String, String)>, String> {
     let parsed: crate::enterprise::Secrets = serde_json::from_str(&raw)
         .map_err(|e| format!("parse Enterprise credentials: {e}"))?;
     let url = normalize_enterprise_url(&parsed.url)?;
+    if crate::enterprise::retired_server(&url) { return Ok(None); }
     let token = parsed.token.trim().to_string();
     if token.is_empty() || token.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err("Enterprise credentials contain an invalid token".into());

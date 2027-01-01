@@ -880,7 +880,12 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     dock_probes.insert(id, target);
                     json!({"id": id, "m": method, "p": params})
                 }
-                Command::Rpc(m,p,tag)=>{let id=rpc_id();insert_bounded(&mut v.rpcs,64,id,tag);if tag=="kicad"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"kicad_rpc_sent":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"project":p.0["project"],"frame":p.0["frame"],"container":p.0["container"],"wait":p.0["wait"]}));}else if tag=="solidcraft"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_sent":m,"id":id,"project":p.0["project"],"file":p.0["file"]}));}json!({"id":id,"m":m,"p":p.0})},
+                Command::Rpc(m,p,tag)=>{
+                    if m == "enterprise" && p.0["op"].as_str().is_some_and(|op| op.starts_with("tokenlink_")) && !crate::hubs::is_loopback(&config.hub) {
+                        let _ = events.send(Event::Rpc(tag, false, "tokenlink.local".into())).await;
+                        continue;
+                    }
+                    let id=rpc_id();insert_bounded(&mut v.rpcs,64,id,tag);if tag=="kicad"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"kicad_rpc_sent":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"project":p.0["project"],"frame":p.0["frame"],"container":p.0["container"],"wait":p.0["wait"]}));}else if tag=="solidcraft"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_sent":m,"id":id,"project":p.0["project"],"file":p.0["file"]}));}json!({"id":id,"m":m,"p":p.0})},
                 Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_pages.clear();v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},

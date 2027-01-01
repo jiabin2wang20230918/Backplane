@@ -49,6 +49,8 @@ unsafe impl Send for B {}
 
 /// One browser. All fields are shared with CEF's callbacks (its UI thread) and the gpui page (the main thread).
 pub struct Tab {
+    private_login: bool,
+    login_closed: AtomicBool,
     pub st: Mutex<State>,
     browser: Mutex<Option<B>>,
     cursor: Mutex<Cur>,
@@ -101,7 +103,11 @@ wrap_display_handler! {
     struct DisplayH { tab: Arc<Tab> }
     impl DisplayHandler {
         fn on_address_change(&self, _b: Option<&mut Browser>, frame: Option<&mut Frame_>, url: Option<&CefString>) {
-            if frame.map_or(false, |f| f.is_main() == 1) { eprintln!("GPUI_LOG {{\"cef_address\":{}}}", serde_json::Value::String(s(url))); self.tab.st.lock().unwrap().url = s(url); let _ = self.tab.wake.try_send(()); }
+            if frame.map_or(false, |f| f.is_main() == 1) {
+                if !self.tab.private_login { eprintln!("GPUI_LOG {{\"cef_address\":{}}}", serde_json::Value::String(s(url))); }
+                self.tab.st.lock().unwrap().url = s(url);
+                let _ = self.tab.wake.try_send(());
+            }
         }
         fn on_title_change(&self, _b: Option<&mut Browser>, title: Option<&CefString>) { self.tab.st.lock().unwrap().title = s(title); let _ = self.tab.wake.try_send(()); }
         fn on_cursor_change(&self, _b: Option<&mut Browser>, _c: CursorHandle, ty: CursorType, _i: Option<&CursorInfo>) -> ::std::os::raw::c_int {
@@ -129,6 +135,7 @@ wrap_life_span_handler! {
         fn on_before_popup(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame_>, _id: ::std::os::raw::c_int, _url: Option<&CefString>, _name: Option<&CefString>,
             _disp: WindowOpenDisposition, _gesture: ::std::os::raw::c_int, _features: Option<&PopupFeatures>, wi: Option<&mut WindowInfo>, client: Option<&mut Option<Client>>,
             settings: Option<&mut BrowserSettings>, _extra: Option<&mut Option<DictionaryValue>>, _nojs: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
+            if self.tab.private_login { return 1; }
             eprintln!("GPUI_LOG {{\"cef_popup\":{}}}", serde_json::Value::String(format!("{:?} {}", _disp, s(_url))));
             if let Some(st) = settings { st.windowless_frame_rate = 30; }
             // a new window keeps its opener (window.opener, postMessage, window.close): CEF makes it, windowless, with our own handlers; the page shows it as a new tab
@@ -143,7 +150,11 @@ wrap_life_span_handler! {
             false as _
         }
         fn on_after_created(&self, b: Option<&mut Browser>) { if let Some(b) = b { eprintln!("GPUI_LOG {{\"cef_created\":{},\"windowed\":{}}}", b.identifier(), self.tab.host.is_some()); if let Some(h) = b.host() {
-                if self.tab.host.is_some() { let w = handle_u64(h.window_handle()); eprintln!("GPUI_LOG {{\"cef_native\":{w}}}"); if w != 0 { if self.tab.frame == 0 { native::register_press_wake(w, self.tab.wake.clone()); } native::watch_native(w); } self.tab.native.store(w, Ordering::Relaxed); } else { h.was_hidden(false as _); h.was_resized(); h.invalidate(PaintElementType::default()); } } self.tab.id.store(b.identifier(), Ordering::Relaxed); *self.tab.browser.lock().unwrap() = Some(B(b.clone())); let _ = self.tab.wake.try_send(()); } }
+                if self.tab.host.is_some() { let w = handle_u64(h.window_handle()); eprintln!("GPUI_LOG {{\"cef_native\":{w}}}"); if w != 0 { if self.tab.frame == 0 { native::register_press_wake(w, self.tab.wake.clone()); } native::watch_native(w); } self.tab.native.store(w, Ordering::Relaxed); } else { h.was_hidden(false as _); h.was_resized(); h.invalidate(PaintElementType::default()); } } self.tab.id.store(b.identifier(), Ordering::Relaxed); *self.tab.browser.lock().unwrap() = Some(B(b.clone()));
+                if self.tab.login_closed.load(Ordering::Acquire) { self.tab.close(); }
+                let _ = self.tab.wake.try_send(());
+            }
+        }
         /// windowed: true, so only the browser's own window goes (false sends the OS close to its top-level window, which is the client's window)
         /// (and it closes by its native window going: then CEF destroys the browser and calls on_before_close)
         fn do_close(&self, _b: Option<&mut Browser>) -> ::std::os::raw::c_int {
@@ -530,14 +541,23 @@ impl Engine {
 impl Tab {
     /// Creates a browser at `url` with a view of `w`x`h` logical px at `scale`; `wake` gets a message whenever something changed.
     /// With `host` the browser is a native child of that window (windowed), else it renders off screen.
-    pub fn open(url: &str, w: u32, h: u32, scale: f32, wake: async_channel::Sender<()>, host: Option<native::Host>) -> Arc<Tab> {
-        let tab = Tab::detached(url, w, h, scale, wake, host);
+    pub fn open(url: &str, w: u32, h: u32, scale: f32, wake: async_channel::Sender<()>, host: Option<native::Host>, private_login: bool) -> Arc<Tab> {
+        let mut tab = Tab::detached(url, w, h, scale, wake, host);
+        Arc::get_mut(&mut tab).unwrap().private_login = private_login;
+        let mut context = None;
+        if private_login {
+            context = request_context_create_context(Some(&RequestContextSettings::default()), None);
+            if context.is_none() {
+                tab.st.lock().unwrap().load_error = crate::i18n::t("tokenlink.unavailable");
+                return tab;
+            }
+        }
         let mut client = client_for(&tab);
         let mut wi = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..Default::default() };
         // a windowed browser starts 1x1 in the corner; the page places and shows it after the next frame it draws
         match host { Some(h) => child_of(&mut wi, tab.parent(h), native::R { x: 0, y: 0, w: 1, h: 1 }), None => wi.windowless_rendering_enabled = true as _ }
         let bs = BrowserSettings { windowless_frame_rate: 30, ..Default::default() };
-        let r = browser_host_create_browser(Some(&wi), Some(&mut client), Some(&CefString::from(url)), Some(&bs), None, None);
+        let r = browser_host_create_browser(Some(&wi), Some(&mut client), Some(&CefString::from(url)), Some(&bs), None, context.as_mut());
         /* i18n-ok: drawn through trs (cef_page) */ if r != 1 { tab.st.lock().unwrap().load_error = "CEF refused to create the browser".into(); }
         tab
     }
@@ -546,7 +566,7 @@ impl Tab {
         static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
         let frame = host.and_then(native::container).map_or(0, |c| match c { native::Host::X11(id) => id as u64, _ => 0 });
         if frame != 0 { native::register_press_wake(frame, wake.clone()); }
-        Arc::new(Tab { st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), moved_to: Mutex::new(None), reinject: AtomicU32::new(0) })
+        Arc::new(Tab { private_login: false, login_closed: AtomicBool::new(false), st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), moved_to: Mutex::new(None), reinject: AtomicU32::new(0) })
     }
     /// The browser, taken out of its lock before CEF is called: on macOS CEF runs callbacks on this thread inside the call (`on_before_close` takes
     /// the same lock), so holding it across the call deadlocked the window on closing a tab (test/browser/browser_e2e.py, macos-latest).
@@ -582,7 +602,23 @@ impl Tab {
             /* i18n-ok: a window name */ let wi = WindowInfo { bounds: Rect { x: 100, y: 100, width: 1100, height: 760 }, window_name: CefString::from("DevTools"), runtime_style: RuntimeStyle::ALLOY, ..Default::default() };
             h.show_dev_tools(Some(&wi), None, Some(&BrowserSettings::default()), None); });
     }
-    pub fn close(&self) { self.host(|h| h.close_browser(true as _)); }
+    pub fn close(&self) {
+        if self.private_login { self.login_closed.store(true, Ordering::Release); }
+        self.host(|h| h.close_browser(true as _));
+    }
+    pub fn poll_login(&self, sender: async_channel::Sender<String>) -> bool {
+        if !self.private_login { return false; }
+        {
+            let state = self.st.lock().unwrap();
+            if !state.load_error.is_empty() || !state.url.starts_with("https://tokenlink.one/") { return false; }
+        }
+        if !self.ready() { return true; }
+        self.host(|host| {
+            let Some(manager) = host.request_context().and_then(|context| context.cookie_manager(None)) else { return false };
+            let url = CefString::from("https://tokenlink.one/api/user/auth/refresh");
+            manager.visit_url_cookies(Some(&url), 1, Some(&mut LoginVisitor::new(sender))) == 1
+        }).unwrap_or(false)
+    }
     pub fn focus(&self, on: bool) { self.host(|h| h.set_focus(on as _)); }
     pub fn hidden(&self, hide: bool) { if self.hidden.swap(hide, Ordering::Relaxed) != hide { self.host(|h| h.was_hidden(hide as _)); } }
     pub fn mouse_move(&self, x: i32, y: i32, mods: u32, leave: bool) { self.host(|h| h.send_mouse_move_event(Some(&MouseEvent { x, y, modifiers: mods }), leave as _)); }
@@ -676,6 +712,26 @@ impl Tab {
     }
     pub fn edit(&self, cmd: &str) { self.with(|b| if let Some(f) = b.focused_frame() { match cmd { "copy" => f.copy(), "cut" => f.cut(), "paste" => f.paste(), "all" => f.select_all(), "undo" => f.undo(), "redo" => f.redo(), _ => {} } }); }
 }
+fn tokenlink_cookie(domain: &str, path: &str, name: &str, secure: bool, http_only: bool) -> bool {
+    secure && http_only && domain == "tokenlink.one" && path == "/api/user/auth" && name == "new_api_refresh"
+}
+
+wrap_cookie_visitor! {
+    struct LoginVisitor { sender: async_channel::Sender<String> }
+    impl CookieVisitor {
+        fn visit(&self, cookie: Option<&Cookie>, _count: i32, _total: i32, delete: Option<&mut i32>) -> i32 {
+            if let Some(cookie) = cookie
+                && tokenlink_cookie(&cookie.domain.to_string(), &cookie.path.to_string(), &cookie.name.to_string(), cookie.secure != 0, cookie.httponly != 0) {
+                let value = cookie.value.to_string();
+                if !value.is_empty() && self.sender.try_send(value).is_ok() {
+                    if let Some(flag) = delete { *flag = 1; }
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+}
 impl Drop for Tab { fn drop(&mut self) { let b = self.browser.get_mut().ok().and_then(|b| b.take()); if let Some(b) = b { if let Some(h) = b.0.host() { h.close_browser(true as _); } } } }
 
 /// CDP `msgs` (each {"method", "params"}) to the engine's page whose address is `url`, in order, on a thread of its own: the e2e's scripted typing on a
@@ -749,6 +805,16 @@ fn child_of(wi: &mut WindowInfo, h: native::Host, r: native::R) {
 mod tests {
     use super::*;
     use super::downloads::unique_path;
+    #[test]
+    fn tokenlink_accepts_only_the_secure_host_session() {
+        let accepts = |domain, name, secure, http_only| tokenlink_cookie(domain, "/api/user/auth", name, secure, http_only);
+        assert!(accepts("tokenlink.one", "new_api_refresh", true, true));
+        assert!(!accepts("tokenlink.one", "new_api_has_session", true, true));
+        assert!(!accepts("tokenlink.one.example", "new_api_refresh", true, true));
+        assert!(!accepts("tokenlink.one", "new_api_refresh", true, false));
+        assert!(!accepts("tokenlink.one", "new_api_refresh", false, true));
+        assert!(!tokenlink_cookie("tokenlink.one", "/", "new_api_refresh", true, true));
+    }
     #[test] fn downloads_never_overwrite_and_names_are_plain() {
         let d = crate::tmp::dir("dl-cef");
         assert_eq!(unique_path(&d, "a.txt"), d.join("a.txt")); std::fs::write(d.join("a.txt"), b"x").unwrap();

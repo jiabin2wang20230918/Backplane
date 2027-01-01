@@ -22,6 +22,7 @@ pub async fn credentials(hub: &Arc<Hub>) -> Option<(String, String)> {
     let raw_url = v["url"].as_str()?.trim();
     if !allowed_url(raw_url) { return None }
     let url = crate::net::enterprise_hub::normalize_enterprise_url(raw_url).ok()?;
+    if crate::enterprise::retired_server(&url) { return None; }
     let token = v["token"].as_str()?.trim().to_string();
     (!token.is_empty()).then_some((url, token))
 }

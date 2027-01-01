@@ -7,6 +7,7 @@
 //! Credentials live exclusively in `<home>/secrets/enterprise.json` (`0600` inside `0700` dir)
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
 pub mod policy;
+mod tokenlink;
 
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
@@ -189,6 +190,7 @@ pub fn read_secrets(home: &Path) -> Option<Secrets> {
     let text = std::fs::read_to_string(secrets_path(home)).ok()?;
     let mut s: Secrets = serde_json::from_str(&text).ok()?;
     let url = normalize_url(&s.url).ok()?;
+    if retired_server(&url) { return None }
     let token = s.token.trim().to_string();
     if token.is_empty() { return None }
     s.url = url;
@@ -198,9 +200,24 @@ pub fn read_secrets(home: &Path) -> Option<Secrets> {
 
 /// Atomically write `<home>/secrets/enterprise.json` with `0600` permissions (parent dir `0700`).
 pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
+    write_private(home, secrets_path(home), s)?;
+    secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
+    Ok(())
+}
+
+pub(crate) fn retired_server(url: &str) -> bool {
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest).split('/').next().unwrap_or("");
+    authority.split(':').next().unwrap_or("").trim_end_matches('.').eq_ignore_ascii_case("enterprise.backplaneworks.com")
+}
+
+fn write_private(home: &Path, dest: PathBuf, s: &impl Serialize) -> Result<(), String> {
     let dir = home.join("secrets");
     if !dir.exists() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("could not create secrets folder: {e}"))?;
+    }
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     }
     let body = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!(".enterprise-{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
@@ -218,12 +235,10 @@ pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("could not write enterprise credentials: {e}"));
     }
-    let dest = secrets_path(home);
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("could not save enterprise credentials: {e}"));
     }
-    secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
     Ok(())
 }
 
@@ -997,6 +1012,12 @@ impl RpcHandler for EnterpriseRpc {
                 return err("Enterprise sign-in service is not running.".into());
             };
             match p["op"].as_str().unwrap_or("status") {
+                "tokenlink_status" | "tokenlink_login" | "tokenlink_refresh" | "tokenlink_logout" => {
+                    match tokenlink::handle(ent.home(), p).await {
+                        Ok(view) => ok(view),
+                        Err(()) => err("tokenlink_failed".into()),
+                    }
+                }
                 "status" => ok(ent.status_view().await),
                 "policy" => ok(policy::state_for(&ent.home()).summary_json()),
                 "refresh" => {
@@ -1201,6 +1222,20 @@ mod tests {
         assert!(normalize_url("https://enterprise.example.com:44x3").is_err(), "port must be digits");
         assert_eq!(normalize_url("http://[::1]:8080").unwrap(), "http://[::1]:8080");
         assert_eq!(normalize_url("https://enterprise.example.com:8443/").unwrap(), "https://enterprise.example.com:8443");
+    }
+
+    #[tokio::test]
+    async fn tokenlink_legacy_default_cannot_start_backup_or_autolink() {
+        let test = test_hub("legacy-default").await;
+        let home = &test.hub.cfg.home;
+        write_secrets(home, &Secrets {
+            url: "https://ENTERPRISE.backplaneworks.com:443/".into(),
+            token: "dummy".into(),
+            ..Default::default()
+        }).unwrap();
+        assert!(crate::push::enterprise::credentials(&test.hub).await.is_none());
+        assert!(crate::net::enterprise_hub::read_credentials_pub(home).unwrap().is_none());
+        assert!(!has_secrets_cached(home));
     }
 
     #[tokio::test]
